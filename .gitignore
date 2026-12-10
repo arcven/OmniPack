@@ -1,0 +1,11 @@
+/target/
+**/target/
+**/node_modules/
+**/dist/
+**/__pycache__/
+*.partial
+*.pdb
+/build-release/
+/.bench-env/
+/.bench-run/
+apps/desktop/src-tauri/gen/

@@ -1,0 +1,17 @@
+[package]
+name = "omnipack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "omnipack"
+
+[features]
+experimental-ntfs = ["omnipack-platform/experimental-ntfs"]
+
+[dependencies]
+omnipack-core = {path = "../../crates/core"}
+omnipack-platform = {path = "../../crates/platform"}
+anyhow = "1"
+serde_json = "1"
+clap = {version = "4", features = ["derive"]}
+ctrlc = "3"
