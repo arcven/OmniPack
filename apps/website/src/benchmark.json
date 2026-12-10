@@ -1,0 +1,37 @@
+{
+  "codec": "gzip",
+  "runtime": "v24.15.0",
+  "zlib": "1.3.1-e00f703",
+  "cpu": "AMD Ryzen 5 3500U with Radeon Vega Mobile Gfx",
+  "os": "win32 10.0.26300 x64",
+  "repeats": 5,
+  "rows": [
+    {
+      "name": "Structured logs",
+      "original": 254377,
+      "stored": 12621,
+      "sha256": "0f6c6d2fa84d077cae2bb56a95ab50806c6ea1dc20567ce377751edc19e10cbf",
+      "encodeMs": 186.03030000000035,
+      "decodeMs": 302.6316000000006,
+      "totalMs": 698.9166000000005
+    },
+    {
+      "name": "Mixed binary",
+      "original": 262144,
+      "stored": 131656,
+      "sha256": "c5fce6997702fd2f4ba65ba1e38c6c894b04daef138318d5b718968fe12c4ed1",
+      "encodeMs": 367.20550000000003,
+      "decodeMs": 286.73279999999977,
+      "totalMs": 812.1039999999994
+    },
+    {
+      "name": "Seeded noise",
+      "original": 131072,
+      "stored": 131132,
+      "sha256": "c13d5819a59ac0418a9c70b5a4dd51b8f7c36728c611c7683c331769c3a20ca9",
+      "encodeMs": 371.7520000000004,
+      "decodeMs": 126.42459999999846,
+      "totalMs": 575.951299999997
+    }
+  ]
+}
