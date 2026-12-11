@@ -1,0 +1,74 @@
+name: Windows verification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
+      - run: cargo clippy --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release --workspace
+      - run: npm ci
+        working-directory: apps/website
+      - run: npm test
+        working-directory: apps/website
+      - run: npm run lint
+        working-directory: apps/website
+      - run: npm run build
+        working-directory: apps/website
+      - run: node tests/browser.mjs
+        working-directory: apps/website
+      - run: npx --no-install playwright install firefox webkit
+        working-directory: apps/website
+      - run: node tests/engines.mjs
+        working-directory: apps/website
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: python scripts/licenses.py
+      - run: npm run tauri build
+        working-directory: apps/desktop
+      - run: npm run lint
+        working-directory: apps/desktop
+      - name: Prepare release materials
+        shell: pwsh
+        run: |
+          python scripts/package.py --cli-dir target/release --desktop-dir apps/desktop/src-tauri/target/release --out build-release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/distribution.py --out build-release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omnipack-windows-x64
+          path: build-release/
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: omnipack-windows-x64
+          path: dist
+      - name: Check hashes and publish preview
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "This tag already has a release. Its existing attachments are preserved."
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "OmniPack $GITHUB_REF_NAME" --notes "Unsigned Windows x64 preview and a standalone local browser lab. See the README and feature report for device requirements and verification limits."

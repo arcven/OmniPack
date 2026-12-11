@@ -667,7 +667,8 @@ function App() {
             true,
             !scan,
           )}
-        {page === "Compression" &&
+        {page === "Compression" && <iframe className="media-lab" src="./lab/index.html?embedded=1" title="File and media compression"/>}
+          {page === "Compression" &&
           button("Choose a file to archive", { kind: "pack" }, true)}
         {page==="Compression" && nativeAvailable && <section><h2>Experimental NTFS compression</h2>
           <p>Review one eligible text file for compression or expansion at its existing path. Keep a separate backup. This operation records a journal and verifies the primary file contents.</p>
@@ -733,7 +734,7 @@ function App() {
         )}
         {page === "About" && (
           <section>
-            <h2>OmniPack 0.1.0</h2>
+            <h2>OmniPack 0.2.0</h2>
             <p>More storage. Same data. Full control.</p>
             <p>
               Windows engineering preview · MIT license. OmniPack uses local
@@ -784,7 +785,7 @@ function App() {
             ? "Memory available " + bytes(tele.available_memory_bytes)
             : "Telemetry unavailable"}
         </span>
-        <span>v0.1.0</span>
+        <span>v0.2.0</span>
       </footer>
     </div>
   );

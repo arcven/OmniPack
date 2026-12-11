@@ -25,7 +25,7 @@ test('damaged or truncated gzip, excess expansion and incorrect expected length 
   packed[0] ^= 0xff
   await assert.rejects(decode(packed, 32768))
 })
-test('8 MiB limit is inclusive and checked before reading', async () => {
+test('small-buffer fast path enforces its own 8 MiB boundary', async () => {
   const data = new Uint8Array(MAX_INPUT)
   assert.equal((await runRoundTrip(new Blob([data]))).restored.length, MAX_INPUT)
   await assert.rejects(runRoundTrip(new Blob([data, 'x'])), /8 MiB/)

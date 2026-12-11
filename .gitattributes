@@ -2,3 +2,6 @@
 *.png binary
 *.ico binary
 *.zip binary
+*.webm binary
+*.mp4 binary
+*.mov binary

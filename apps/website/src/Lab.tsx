@@ -1,130 +1,152 @@
 import { useEffect, useRef, useState } from 'react'
 import { bytes, integer } from './format'
 import { createLabWorker } from './createLabWorker'
+import { prepareScratch } from './scratch'
+import { pageJpeg } from './jpeg'
 
-type Output = { packed: string, restored: string, size: number, hash: string, ms: number }
-type Update = { type: 'progress', phase: string, done: number } |
-  { type: 'error', message: string } |
-  { type: 'verified', packed: Uint8Array<ArrayBuffer>, restored: Uint8Array<ArrayBuffer>, originalHash: string, totalMs: number }
-const cap = 8 * 1024 * 1024
+type Mode = 'archive' | 'media'
+type Output = { packed:string, restored?:string, size:number, hash?:string, ms:number, keptOriginal?:boolean }
+type Update = {type:'progress', phase:string, done:number} | {type:'error', message:string} | {type:'page-jpeg'} |
+  {type:'verified', packed:Blob, restored:Blob, originalHash:string, totalMs:number} |
+  {type:'media', packed:Blob, keptOriginal:boolean, totalMs:number}
 const supported = Boolean(globalThis.crypto?.subtle && typeof Worker === 'function' && typeof CompressionStream === 'function' && typeof DecompressionStream === 'function')
+const mediaName = (file: File | null) => !!file && /\.(jpe?g|mp4|webm|mov)$/i.test(file.name)
+type Scratch = Awaited<ReturnType<typeof prepareScratch>>
 
 export function Lab() {
-  const [file, setFile] = useState<File | null>(null)
-  const [phase, setPhase] = useState('')
-  const [done, setDone] = useState(0)
-  const [error, setError] = useState('')
-  const [running, setRunning] = useState(false)
-  const [result, setResult] = useState<Output | null>(null)
-  const [dragging, setDragging] = useState(false)
-  const worker = useRef<Worker | null>(null)
+  const [file,setFile] = useState<File | null>(null)
+  const [mode,setMode] = useState<Mode>('archive')
+  const [phase,setPhase] = useState('')
+  const [done,setDone] = useState(0)
+  const [error,setError] = useState('')
+  const [running,setRunning] = useState(false)
+  const [result,setResult] = useState<Output | null>(null)
+  const [dragging,setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const selection = useRef(0)
-  useEffect(() => () => worker.current?.terminate(), [])
+  const job = useRef(0)
+  const worker = useRef<Worker | null>(null)
+  const scratch = useRef<Scratch | null>(null)
+  const photo = useRef<AbortController | null>(null)
+  function release() {
+    ++job.current
+    photo.current?.abort()
+    photo.current = null
+    worker.current?.terminate()
+    worker.current = null
+    void scratch.current?.dispose()
+    scratch.current = null
+  }
+  useEffect(() => {
+    window.addEventListener('pagehide',release)
+    return () => {window.removeEventListener('pagehide',release); release()}
+  }, [])
   useEffect(() => () => {
     if (result) {
       URL.revokeObjectURL(result.packed)
-      URL.revokeObjectURL(result.restored)
+      if (result.restored) URL.revokeObjectURL(result.restored)
     }
   }, [result])
-
-  function stop(message: string) {
-    worker.current?.terminate()
-    worker.current = null
-    setRunning(false)
-    setPhase(message)
+  function reset(message='') {
+    release()
+    setRunning(false); setPhase(message); setDone(0); setError(''); setResult(null)
   }
-  function select(next: File | null) {
-    selection.current += 1
-    stop('')
-    setDone(0)
-    setResult(null)
-    setFile(next && next.size <= cap ? next : null)
-    setError(next && next.size > cap ? 'This file exceeds the 8 MiB input limit.' : '')
+  function select(next:File|null) {
+    reset(); setFile(next); setMode(mediaName(next) ? 'media' : 'archive')
   }
-  async function loadSample() {
-    const id = ++selection.current
+  async function sample() {
+    reset()
+    const id=job.current
     try {
-      const { fixtures } = await import('./fixtures.mjs')
-      if (id !== selection.current) return
-      const sample = fixtures()[0]
-      select(new File([sample.data], sample.file, { type: 'application/x-ndjson' }))
-    } catch {
-      if (id === selection.current) setError('The sample could not be loaded.')
-    }
+      const {fixtures} = await import('./fixtures.mjs')
+      const s = fixtures()[0]
+      if (id === job.current) select(new File([s.data],s.file))
+    } catch {if (id === job.current) setError('The sample could not be loaded.')}
   }
-  function run() {
-    if (!file || worker.current || !supported) return
-    setResult(null)
-    setError('')
-    setDone(0)
-    setPhase('Opening worker')
-    setRunning(true)
+  async function run() {
+    if (!file || running || !supported) return
+    reset(); setRunning(true); setPhase('Preparing local storage')
+    const id=job.current
     try {
-      const active = createLabWorker()
-      worker.current = active
-      active.onerror = () => {
-        if (active !== worker.current) return
-        stop('')
-        setError('The compression worker failed. Check that this page is served over HTTPS or localhost.')
+      let temp:Scratch|null = null
+      if ((file.size > 8*1024*1024 && mode === 'archive') || (mode === 'media' && !/\.jpe?g$/i.test(file.name))) {
+        try {temp = await prepareScratch()}
+        catch { /* A standalone HTML file can use browser-managed Blob storage. */ }
       }
-      active.onmessage = ({ data }: MessageEvent<Update>) => {
-        if (active !== worker.current) return
-        if (data.type === 'progress') {
-          setPhase(data.phase)
-          setDone(data.done)
-        } else if (data.type === 'error') {
-          stop('')
-          setError(data.message)
+      if (id !== job.current) {void temp?.dispose(); return}
+      scratch.current=temp
+      const active=createLabWorker()
+      worker.current=active
+      function fail(message:string) {
+        if (job.current !== id) return
+        reset(); setError(message)
+      }
+      active.onerror = () => fail('The local worker could not finish. Check available memory, disk space and browser codec support.')
+      active.onmessage = async ({data}:MessageEvent<Update>) => {
+        if (job.current !== id) return
+        if (data.type === 'progress') {setPhase(data.phase); setDone(data.done); return}
+        if (data.type === 'error') {fail(data.message); return}
+        if (data.type === 'page-jpeg') {
+          active.terminate(); worker.current = null
+          const abort = new AbortController()
+          photo.current = abort
+          const started = performance.now()
+          try {
+            const output = await pageJpeg(file, abort.signal)
+            if (id !== job.current) return
+            const keptOriginal = output === file
+            setResult({packed:URL.createObjectURL(output), size:output.size, ms:performance.now()-started, keptOriginal})
+            setRunning(false)
+            setPhase(keptOriginal ? 'The original is already smaller or equal' : 'Same-format copy checked')
+            photo.current = null
+          } catch (e) {fail(e instanceof Error ? e.message : 'JPEG encoding failed.')}
+          return
+        }
+        active.terminate(); worker.current=null; setRunning(false)
+        const url = URL.createObjectURL(data.packed)
+        if (data.type === 'verified') {
+          setResult({packed:url, restored:URL.createObjectURL(data.restored), size:data.packed.size, hash:data.originalHash, ms:data.totalMs})
+          setPhase('SHA-256 verified')
         } else {
-          setResult({ packed: URL.createObjectURL(new Blob([data.packed], { type: 'application/gzip' })),
-            restored: URL.createObjectURL(new Blob([data.restored], { type: 'application/octet-stream' })),
-            size: data.packed.byteLength, hash: data.originalHash, ms: data.totalMs })
-          stop('SHA-256 verified')
+          setResult({packed:url, size:data.packed.size, ms:data.totalMs, keptOriginal:data.keptOriginal})
+          setPhase(data.keptOriginal ? 'The original is already smaller or equal' : 'Same-format copy checked')
         }
       }
-      active.postMessage(file)
-    } catch {
-      stop('')
-      setError('The browser could not start a local worker.')
+      setPhase(mode === 'archive' ? 'Compressing' : 'Encoding media')
+      active.postMessage({file,mode,directory:temp?.dir})
+    } catch (e) {
+      if (id === job.current) {reset(); setError(e instanceof Error ? e.message : 'Could not start the job.')}
     }
   }
   const difference = file && result ? file.size - result.size : 0
   return <section id="lab" className="section lab-section" aria-labelledby="lab-title">
-    <div className="section-heading"><div><span className="eyebrow">Local tools</span><h2 id="lab-title">Compression laboratory</h2></div><span className="unit">GZIP / SHA-256</span></div>
-    <p className="intro">Measure a file, compress it, then reconstruct it and compare both hashes. Everything runs inside this browser.</p>
-    {!supported ? <p role="status" className="notice">The lab needs Web Workers, compression streams and Web Crypto. Open this page in a compatible browser over HTTPS or localhost.</p> : <div className="lab-grid">
-      <div className="lab-pane"><h3>Input file</h3>
-        <div className={'drop' + (dragging ? ' drag' : '')} onDragOver={e => {e.preventDefault(); setDragging(true)}} onDragLeave={() => setDragging(false)} onDrop={e => {
-          e.preventDefault(); setDragging(false)
-          if (e.dataTransfer.files.length === 1) select(e.dataTransfer.files[0])
-          else { select(null); setError('Choose one file at a time.') }
-        }}>
-          <svg viewBox="0 0 32 32" width="30" height="30" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M8 3h11l6 6v20H8zM19 3v7h6M12 16h9m-9 5h9"/></svg>
-          <strong>{file ? file.name : 'Drop a file here'}</strong><span>{file ? bytes(file.size) : 'One file, up to 8 MiB'}</span>
-          <button className="secondary" onClick={() => picker.current?.click()}>{file ? 'Change file' : 'Choose file'}</button>
-          <input ref={picker} type="file" hidden aria-label="File to compress" onChange={e => {
-            const next = e.target.files?.[0]
-            if (next) select(next)
-            e.target.value = ''
-          }}/>
-        </div>
-        <div className="actions">{running ? <button className="primary" onClick={() => stop('Cancelled')}>Cancel</button> :
-          <button className="primary" disabled={!file} onClick={run}>Compress &amp; verify</button>}
-          <button className="text-button" onClick={loadSample}>Use a sample</button>
-        </div>
+    <div className="section-heading"><div><span className="eyebrow">Local tools</span><h2 id="lab-title">Compression laboratory</h2></div></div>
+    <p className="intro">Choose a photo, video or other file. Processing happens on this device. Large archives stream through temporary disk storage.</p>
+    {!supported ? <p className="notice" role="status">Open this page in a current browser with compression streams and Web Workers.</p> : <div className="lab-grid">
+    <div className="lab-pane"><h3>Input file</h3>
+      <div className={'drop'+(dragging?' drag':'')} onDragOver={e=>{e.preventDefault();setDragging(true)}} onDragLeave={()=>setDragging(false)}
+        onDrop={e=>{e.preventDefault();setDragging(false);if(e.dataTransfer.files.length===1) select(e.dataTransfer.files[0]);else {select(null);setError('Choose one file at a time.')}}}>
+        <strong>{file ? file.name : 'Drop a file here'}</strong><span>{file ? bytes(file.size) : 'One file at a time'}</span>
+        <button className="secondary" onClick={()=>picker.current?.click()}>{file ? 'Change file' : 'Choose file'}</button>
+        <input ref={picker} type="file" hidden aria-label="File to compress" onChange={e=>{if(e.target.files?.[0])select(e.target.files[0]);e.target.value=''}}/>
       </div>
-      <div className="lab-pane result"><h3>Verification report</h3>
-        <p role="status" className={result ? 'success' : ''}>{phase || (file ? 'Ready to measure' : 'Awaiting a file')}</p>
-        {running && <div><progress aria-label={phase} max={phase === 'Compressing' ? (file?.size || 1) : undefined} value={phase === 'Compressing' ? done : undefined}/>{phase === 'Compressing' && <p className="mono">{bytes(done)} read</p>}</div>}
-        {error && <p role="alert" className="error">{error}</p>}
-        {result && file ? <><dl className="readout">
-          <div><dt>Original</dt><dd>{integer(file.size)} B</dd></div><div><dt>Gzip output</dt><dd>{integer(result.size)} B</dd></div>
-          <div><dt>{difference < 0 ? 'Output grew by' : 'Output reduced by'}</dt><dd>{integer(Math.abs(difference))} B{file.size > 0 ? ' (' + integer(Math.abs(difference) / file.size * 100) + '%)' : ''}</dd></div>
-          <div><dt>Round trip</dt><dd>{integer(result.ms)} ms</dd></div></dl>
-          <details><summary>Matching SHA-256</summary><code>{result.hash}</code></details>
-          <div className="actions"><a className="secondary" download={file.name + '.gz'} href={result.packed}>Save gzip</a><a className="text-button" download={'restored-' + file.name} href={result.restored}>Save restored file</a></div></> :
-          <p className="muted">Output sizes, elapsed time and download links appear after verification.</p>}
-      </div></div>}
+      {file && <fieldset className="modes" disabled={running}><legend>Output</legend>
+        {mediaName(file) && <label><input type="radio" name="mode" checked={mode==='media'} onChange={()=>{reset();setMode('media')}}/> Same file format</label>}
+        <label><input type="radio" name="mode" checked={mode==='archive'} onChange={()=>{reset();setMode('archive')}}/> Exact archive (.gz)</label>
+        <p>{mode==='media' ? 'Creates a separate copy with the same extension. Re-encoding can reduce quality and remove metadata. The original is offered if the new copy is larger.' : 'Preserves every file byte. Restore the original name and format from gzip. Already compressed files can grow.'}</p></fieldset>}
+      <div className="actions">{running ? <button className="primary" onClick={()=>reset('Cancelled')}>Cancel</button> :
+        <button className="primary" disabled={!file} onClick={run}>{mode==='media'?'Create same-format copy':'Compress & verify'}</button>}
+        <button className="text-button" onClick={sample}>Use a sample</button></div></div>
+    <div className="lab-pane result"><h3>Result</h3><p role="status" className={result?'success':''}>{phase || (file?'Ready':'Awaiting a file')}</p>
+      {running && <div><progress aria-label={phase} max={file?.size || 1} value={done || undefined}/>{done>0 && <p className="mono">{phase==='Encoding video' ? integer(done/(file?.size||1)*100)+'%' : bytes(done)}</p>}</div>}
+      {error && <p role="alert" className="error">{error}</p>}
+      {result && file && <><dl className="readout">
+        <div><dt>Original</dt><dd>{integer(file.size)} B</dd></div><div><dt>{mode==='archive'?'Gzip output':'Same-format output'}</dt><dd>{integer(result.size)} B</dd></div>
+        <div><dt>{difference<0?'Output grew by':'Output reduced by'}</dt><dd>{integer(Math.abs(difference))} B</dd></div>
+        <div><dt>Elapsed</dt><dd>{integer(result.ms)} ms</dd></div></dl>
+        {result.hash && <details><summary>Matching SHA-256</summary><code>{result.hash}</code></details>}
+        <div className="actions"><a className="secondary" download={mode==='archive'?file.name+'.gz':file.name} href={result.packed}>{mode==='archive'?'Save gzip':result.keptOriginal?'Save original':'Save smaller copy'}</a>
+        {result.restored && <a className="text-button" download={file.name} href={result.restored}>Save restored file</a>}
+        <button className="text-button" onClick={()=>reset()}>Clear result</button></div></>}
+    </div></div>}
   </section>
 }

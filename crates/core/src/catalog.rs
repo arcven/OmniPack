@@ -366,7 +366,7 @@ fn estimate(
     progress: Progress<'_>,
 ) -> Result<Option<Candidate>> {
     let size = e.facts.logical_bytes;
-    if !e.eligible || !(1024..=archive::MAX_SIZE).contains(&size) || e.facts.compressed {
+    if !e.eligible || size < 1024 || e.facts.compressed {
         return Ok(None);
     }
     let mut f = current(e, root)?;
@@ -395,8 +395,9 @@ fn estimate(
         )?;
         ensure!(h == decoded, "Sample failed to verify");
         let seconds = t.elapsed().as_secs_f64() * size as f64 / bytes.len() as f64;
-        let est = archive::HEADER
-            + (encoded.len() as f64 * size as f64 / bytes.len() as f64).ceil() as u64;
+        let est = archive::HEADER.saturating_add(
+            (encoded.len() as f64 * size as f64 / bytes.len() as f64).ceil() as u64,
+        );
         let gain = size.saturating_sub(est);
         let score = gain as f64 - seconds * 1024. * 1024.;
         if gain >= size / 20 && score > 0. && best.is_none_or(|b| score > b.0) {

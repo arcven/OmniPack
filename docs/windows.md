@@ -1,0 +1,37 @@
+# Windows platform adapter
+
+`omnipack-platform` runs with the caller's standard Windows permissions. It has no service, driver, shell command interface or network listener.
+
+## Discovering storage
+
+`drives()` enumerates drive letters and records the Windows drive type. It queries space, filesystem, volume label and compression flags on fixed and RAM drives. Other letters appear as inventory only. Network enumeration does not connect to a file share, and an empty removable drive does not trigger a media prompt. Unqueried details are null. Fixed is the Windows drive-type classification. Some external USB disks also report fixed. A caller must review the selected drives and exclude external disks unless specifically approved. Mounted folders without drive letters and raw partitions are outside current coverage. On quota-controlled volumes Windows may report a capacity specific to the caller. [GetLogicalDrives](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrives) · [GetDriveTypeW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew) · [GetDiskFreeSpaceExW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)
+
+`telemetry()` reads kernel, idle and user time counters and available and total physical memory. Sample twice, then call `cpu_percent_since` to compute the busy share of elapsed processor time. The first sample has no utilization percentage. The logical processor count describes parallelism available to this process. On large multi-group systems Windows scopes these counters to the caller's primary processor group. [GetSystemTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes) · [GlobalMemoryStatusEx](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-globalmemorystatusex)
+
+## Reading files
+
+Automatic drive selection additionally queries the storage-device descriptor and hot-plug flags. Only fixed ATA, SATA, SAS or NVMe volumes with a positive internal-device result are preselected. A failed property query leaves that drive unchecked. The owner can confirm an explicitly chosen local folder. The desktop displays the selected folder path before starting a folder scan or writing a batch.
+
+`inspect(path)` opens file attributes. `open_read(root, path)` opens one file for bounded reading by the caller. `file_facts(&file)` measures the object through that same handle. Each open checks the explicit scope, drive type, ancestor attributes, protected names, object type, final attributes and final opened path. Paths containing alternate-stream syntax, parent traversal, protected paths, system files, reparse points and marked offline or recall-on-access files are rejected. Directory redirects are unsupported. Denying write/delete sharing during content reads reduces races with ordinary writers. Lowercase aliases, short names, renamed directories or other paths that differ from the normalized final name can be conservatively refused. File content is never executed. [CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) · [GetFinalPathNameByHandleW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew)
+
+Identity combines the volume serial number and 64-bit Windows file index. The identity is suitable for ordinary NTFS files within one scan. ReFS supports 128-bit file IDs and needs a separate adapter for strong identity guarantees. `logical_bytes` is the length of the default stream. Ordinary allocation comes from `FILE_STANDARD_INFO.AllocationSize`. For sparse or compressed files the adapter queries `FILE_COMPRESSION_INFO.CompressedFileSize`. A volume's free-space delta can differ from an individual file's allocation delta. Alternate streams, ACLs and the rest of the NTFS metadata are outside the hash. [FileStandardInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_standard_info) · [FileCompressionInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_compression_info)
+
+## Changing native compression
+
+The optional Cargo feature `experimental-ntfs` enables `set_compression(root, path, enabled, expected, journal)`. Default builds return an unsupported-feature error for writes. A caller must obtain approval for the selected files and state change, open a dedicated append journal for the job, and supply the `FileFacts` captured during review.
+
+Eligible files must be ordinary, single-link text data on writable local fixed NTFS volumes. Extensions include TXT, TSV, CSV, JSON, XML, Markdown and LOG. The adapter accepts only the current profile's Documents, Desktop, Downloads, Music, Pictures or Videos folder with its standard on-disk name. Folder redirection, encrypted files, sparse files, hidden files and read-only files are excluded. Both directions require available space for the full logical file plus 1 MiB. This conservative preflight cannot reserve space against other processes.
+
+The adapter acquires one exclusive file handle, checks the reviewed identity, timestamps, size, link count, allocation and attributes, then hashes the entire default stream with SHA-256. It flushes a prepared event before the driver call. It uses `FSCTL_SET_COMPRESSION` to apply the default Windows compression format or to remove compression. It flushes the handle, rereads metadata, hashes the contents again, compares the hashes, then flushes the final journal event. No filename is changed and no recovery backup is created by this operation. [FSCTL_SET_COMPRESSION](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_set_compression) · [Windows compression attribute](https://learn.microsoft.com/en-us/windows/win32/fileio/compression-attribute)
+
+Each line of the journal is a JSON object. A `prepared` event followed by `verified` for the same operation records a completed comparison. A lone `prepared` record means the outcome is unknown, including after process interruption. Reopen that file, verify its identity and original content digest, and compare its current compressed attribute to the requested state before deciding whether any further action is needed. Applying the inverse native setting requires a fresh review. A `failed` record can describe a failure after Windows changed state. The original bytes cannot be reconstructed from a digest.
+
+## Reproducing the disposable integration test
+
+Set `OMNIPACK_TEST_DIR` to an existing, uncompressed directory under your own Documents folder on an NTFS volume. The suite creates and removes only its own temporary fixture directories. Run the following from the repository with the Windows Rust toolchain and Windows SDK available.
+
+```powershell
+cargo test -p omnipack-platform --features experimental-ntfs -- --include-ignored --nocapture
+```
+
+The native test measures a 2 MiB repeated-byte fixture before compression, after compression, and after decompression. It checks ordinary file access after each transition, matching hashes, denial of a stale review, denial of hard-linked inputs and journal records. Other tests cover current volume discovery, measured CPU and RAM, Unicode paths, identity, sharing violations, out-of-scope reads and junctions. Hardware-independent low-space and recovery cases are listed in the release status; a test file on a normal volume cannot reproduce every NTFS failure.
