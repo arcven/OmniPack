@@ -1,0 +1,2 @@
+const i=new TextEncoder;function o(n){let e=1831565813;return Uint8Array.from({length:n},()=>(e^=e<<13,e^=e>>>17,e^=e<<5,e>>>24))}function a(){const n=Array.from({length:4096},(s,r)=>JSON.stringify({seq:r,worker:r%16,event:"file_verified",result:"ok"})).join(`
+`),e=o(131072),t=new Uint8Array(e.length*2);return t.set(e,e.length),[{name:"Structured logs",file:"events.ndjson",data:i.encode(n)},{name:"Mixed binary",file:"mixed.bin",data:t},{name:"Seeded noise",file:"noise.bin",data:e}]}export{a as fixtures};
