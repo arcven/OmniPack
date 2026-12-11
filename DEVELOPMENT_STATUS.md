@@ -1,6 +1,6 @@
 # OmniPack 0.2.0 engineering preview
 
-The Windows analyzer and browser file compressor share one source distribution. The table records the implemented behavior and remaining release gates. Publication requires a successful GitHub release and Pages deployment.
+The Windows analyzer and browser file compressor share one source distribution. The table records the implemented behavior and remaining release gates. [Public release downloads](https://github.com/arcven/OmniPack/releases/tag/v0.2.0) · [Hosted compression lab](https://arcven.github.io/OmniPack/#lab)
 
 ## Feature acceptance
 
@@ -32,7 +32,7 @@ The Windows analyzer and browser file compressor share one source distribution. 
 | Browser compression laboratory | Implemented and tested | Web Worker, gzip, matching SHA-256 and original-name downloads. Large files use streamed verification and temporary storage. JPEG, MP4, MOV and WebM support explicitly selected, potentially lossy same-format encoding. The browser and Windows app share the lab. |
 | Branding, static website, research and repository | Implemented and tested | SVG assets, ICO, wordmark, social preview, responsive static site, installation guide, architecture, format, experimental methodology and recorded results. |
 | Windows packages | Implemented and tested | x64 binaries and unsigned NSIS installer built locally. WebView2 is required for the desktop. Clean-machine installation, upgrade and uninstall are outstanding release gates. |
-| GitHub and website publication | Configured | Windows CI prepares release artifacts. Version tags trigger preview releases. The Pages workflow deploys the static site once the repository is configured for Pages. |
+| GitHub and website publication | Published | The v0.2.0 prerelease includes an unsigned Windows installer, portable ZIP, source ZIP, offline HTML and checksum manifest. GitHub Pages serves the static lab from the gh-pages branch. The public site passed a download and independent gzip recovery test. |
 | Advanced product scope | Planned | Virtual drive, chunk deduplication, enterprise deployment, automatic migration, malware remediation, model-specific compression and disk-wide native modification are outside this preview. |
 
 ## Checks and interpretation
