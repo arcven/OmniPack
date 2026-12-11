@@ -1,12 +1,14 @@
 # OmniPack
 
-**More storage. Same data. Full control.**
+OmniPack analyzes storage on Windows and compresses files locally. The Rust desktop and command-line tools verify archives before saving them. The browser lab works with a single file at a time, directly on your device.
 
-OmniPack is a local-first Windows storage analysis and verified archival tool. The desktop application and CLI share a Rust engine. A separate browser lab compresses one selected file locally. No account or paid API is required.
+**[Try the browser compressor](https://arcven.github.io/OmniPack/#lab)** · **[Download for Windows or offline use](https://github.com/arcven/OmniPack/releases/tag/v0.2.1)**
+
+- **Analyze storage.** See which files and categories use the most space and export your scan as JSON.
+- **Archive and recover.** Create `.omni` archives on Windows or `.gz` archives in the browser, and verify that you can recover the original bytes.
+- **Compress media.** Make smaller JPEG, MP4, MOV or WebM copies in supported browsers and compare their file sizes before saving.
 
 ## Compress a file on your device
-
-[Open the browser lab](https://arcven.github.io/OmniPack/#lab) · [Download OmniPack 0.2.1 for Windows or offline use](https://github.com/arcven/OmniPack/releases/tag/v0.2.1)
 
 Choose a file and compress it. When the result is smaller, supported browsers and the Windows lab offer **Keep original** or **Replace original**. The prompt shows both sizes and the filename. Same-format replacement overwrites the selected media after approval. For gzip, choose the original folder. OmniPack saves a new sibling archive, reads it back, verifies the recovered contents and checks the source again before removing the original. An existing archive blocks replacement. Browsers without writable file access offer a download.
 
@@ -65,3 +67,5 @@ The native archive format uses 64-bit lengths and bounded reads. The writer stop
 - [Feature acceptance and limitations](DEVELOPMENT_STATUS.md)
 - [Reproducible benchmarks](BENCHMARKS.md) and [research](RESEARCH.md)
 - [Contribution guide](CONTRIBUTING.md), [security reporting](SECURITY.md) and [license](LICENSE)
+
+If OmniPack helps you manage your storage, star the repository to find it again and follow its development.
