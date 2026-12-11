@@ -22,6 +22,7 @@ struct Data {
     scan: Option<Arc<Scan>>,
     plan: Option<Arc<Plan>>,
     report: Option<Arc<Value>>,
+    last_export: Option<PathBuf>,
     quarantined: Vec<PathBuf>,
     #[cfg(feature = "experimental-ntfs")]
     native: Option<(PathBuf, omnipack_platform::FileFacts, String)>,
@@ -212,17 +213,22 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
                     ))
                     .save_file(),
             )?;
-            json!(archive::pack(
+            let proof = archive::pack(
                 p.parent().context("Missing parent")?,
                 &p,
                 &dest,
                 archive::Codec::Zstd,
                 None,
                 cancel,
-                &mut tick
-            )?)
+                &mut tick,
+            )?;
+            json!({"source":p,"output":dest,"proof":proof})
         }
-        Action::Verify => json!(archive::recover(&archive_file()?, None, cancel, &mut tick)?),
+        Action::Verify => {
+            let source = archive_file()?;
+            let proof = archive::recover(&source, None, cancel, &mut tick)?;
+            json!({"source":source,"proof":proof})
+        }
         Action::Restore => {
             let a = archive_file()?;
             let suggested = a
@@ -236,7 +242,8 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
                     .set_file_name(suggested)
                     .save_file(),
             )?;
-            json!(archive::recover(&a, Some(&out), cancel, &mut tick)?)
+            let proof = archive::recover(&a, Some(&out), cancel, &mut tick)?;
+            json!({"source":a,"output":out,"proof":proof})
         }
         Action::Benchmark => json!(jobs::benchmark(
             &picked(
@@ -331,6 +338,7 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
                     .save_file(),
             )?;
             omnipack_core::catalog_db::save(&scan, &path, cancel)?;
+            s.data()?.last_export = Some(path.clone());
             return Ok(json!({"saved":path,"files":scan.entries.len()}));
         }
         Action::ExportPlan => {
@@ -342,6 +350,7 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
                     .save_file(),
             )?;
             jobs::save_json(&path, &*plan)?;
+            s.data()?.last_export = Some(path.clone());
             return Ok(json!({"saved":path}));
         }
         Action::Export => {
@@ -355,6 +364,7 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
                     .save_file(),
             )?;
             jobs::save_json(&p, &*report)?;
+            s.data()?.last_export = Some(p.clone());
             return Ok(json!({"saved":p}));
         }
     };
@@ -389,6 +399,36 @@ async fn work(app: tauri::AppHandle, action: Action) -> Api<Value> {
 #[tauri::command]
 fn cancel(s: tauri::State<'_, Session>) {
     s.stop.store(true, Ordering::Release);
+}
+#[tauri::command]
+fn show_output_folder(s: tauri::State<'_, Session>, path: PathBuf) -> Api<()> {
+    fn show(s: &Session, path: PathBuf) -> Result<()> {
+        let data = s.data()?;
+        let report = data.report.as_deref();
+        let from_report = ["output", "directory", "journal"].iter().any(|key| {
+            report
+                .and_then(|r| r.get(*key))
+                .and_then(Value::as_str)
+                .is_some_and(|p| std::path::Path::new(p) == path)
+        });
+        ensure!(
+            from_report || data.last_export.as_ref() == Some(&path),
+            "Choose a current operation output"
+        );
+        drop(data);
+        let parent = if path.is_dir() {
+            path.as_path()
+        } else {
+            path.parent().context("Output folder unavailable")?
+        };
+        let folder = omnipack_core::paths::Directory::open(parent)?;
+        let windows = std::env::var_os("SystemRoot").context("Windows folder unavailable")?;
+        std::process::Command::new(PathBuf::from(windows).join("explorer.exe"))
+            .arg(&folder.path)
+            .spawn()?;
+        Ok(())
+    }
+    show(&s, path).map_err(|e| format!("{e:#}"))
 }
 #[tauri::command]
 fn drives() -> Api<Value> {
@@ -436,6 +476,7 @@ pub fn run() {
         .manage(Session::default())
         .invoke_handler(tauri::generate_handler![
             work,
+            show_output_folder,
             cancel,
             drives,
             scanners,

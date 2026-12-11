@@ -352,3 +352,4 @@ footer {
 .scopeDialog{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:8px;max-width:min(620px,85vw);padding:20px 24px}.scopeDialog::backdrop{background:#0009}.scopeDialog h2{margin-top:0}.scopeDialog code{display:block;overflow-wrap:anywhere}.scopeDialog .actions{margin-bottom:0}
 
 .media-lab{display:block;width:100%;height:38rem;border:1px solid var(--line);border-radius:8px;margin:1rem 0;}
+.outcomes{margin:1rem 0}.outcomes>div{display:grid;grid-template-columns:minmax(10rem,1fr) minmax(0,2fr);gap:.75rem;border-bottom:1px solid var(--border);padding:.55rem 0}.outcomes dt{color:var(--muted)}.outcomes dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.output-location{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}.output-location code{overflow-wrap:anywhere}.result li{margin:.4rem 0;overflow-wrap:anywhere}

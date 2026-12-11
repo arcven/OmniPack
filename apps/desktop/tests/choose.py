@@ -56,13 +56,19 @@ for _ in range(200):
         for edit in edits:
             parent = user32.GetParent(edit)
             seen_controls.add((user32.GetDlgCtrlID(edit),typename(parent),user32.GetDlgCtrlID(parent)))
-            if user32.GetDlgCtrlID(edit) in (1148,1152) or user32.GetDlgCtrlID(parent) == 1148:
+            filename_combo = (user32.GetDlgCtrlID(edit) == 1001 and
+                              typename(parent) == "ComboBox" and user32.GetDlgCtrlID(parent) == 0)
+            if user32.GetDlgCtrlID(edit) in (1148,1152) or user32.GetDlgCtrlID(parent) == 1148 or filename_combo:
                 if ok:
                     user32.SendMessageW(hwnd, 0x0028, edit, 1)  # WM_NEXTDLGCTL
                     user32.SendMessageW(edit, 0x00B1, 0, -1)    # EM_SETSEL
                     for char in target:
                         user32.SendMessageW(edit, 0x0102, ord(char), 1)  # WM_CHAR
                     time.sleep(.25)
+                    entered = ctypes.create_unicode_buffer(len(target) + 2)
+                    user32.SendMessageW(edit, 0x000D, len(entered), ctypes.addressof(entered))
+                    if entered.value != target:
+                        sys.exit("Test picker did not contain the exact fixture path")
                     user32.PostMessageW(edit, 0x0100, 13, 1)
                     user32.PostMessageW(edit, 0x0101, 13, 1)
                     time.sleep(.65)
