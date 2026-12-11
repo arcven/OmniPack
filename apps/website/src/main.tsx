@@ -38,17 +38,17 @@ function Benchmarks() {
 
 function Docs() {
   return <section id="documentation" className="section docs" aria-labelledby="doc-title"><div><span className="eyebrow">Documentation</span><h2 id="doc-title">Using OmniPack</h2></div>
-    <div className="articles"><details open><summary>Which files can the browser read?</summary><p>You select one file or choose a generated sample. The browser compresses it in a dedicated worker. Closing the tab clears the in-memory result. Downloads go through your browser’s normal save workflow.</p></details>
-    <details><summary>What does verification cover?</summary><p>The lab decompresses its gzip output, checks the exact byte count, then compares SHA-256 hashes of the input and restored contents. The downloaded gzip is a standard stream. File permissions, alternate data streams and filesystem timestamps are outside this browser workflow.</p></details>
-    <details><summary>How do I use the Windows tools?</summary><p>Use the README and development status report in the source distribution for supported native commands, recovery instructions and platform test results. Whole-computer analysis needs the Windows application. Download links will appear here when a public release is available.</p></details>
+    <div className="articles"><details open><summary>Which files can the browser read?</summary><p>You select one file or choose a generated sample. The browser compresses it in a dedicated worker. Large archives and video jobs use temporary browser storage. Clear result releases those files. Downloads go through your browser’s normal save workflow.</p></details>
+    <details><summary>What does verification cover?</summary><p>Exact archive mode decompresses its gzip output, checks the exact byte count, then compares SHA-256 hashes of the input and restored contents. The downloaded gzip is a standard stream. File permissions, alternate data streams and filesystem timestamps are outside this browser workflow.</p></details>
+    <details><summary>How do I use the Windows tools?</summary><p>Use the README and development status report in the source distribution for supported native commands, recovery instructions and platform test results. The native storage analyzer requires Windows x64. The same file compression lab runs in compatible desktop and mobile browsers. Release packages include a standalone HTML edition.</p></details>
     <details><summary>How does transparent compression differ from gzip?</summary><p>On compatible Windows volumes, filesystem compression keeps a file at its existing path and applications read its original logical contents. A gzip download is an additional archive that takes storage alongside the original. The browser lab creates this additional copy.</p></details>
-    <details><summary>How can I contribute?</summary><p>Reproduce a fixture, verify a restored file with an independent gzip tool, or add a regression test. The source package contains the build instructions, contribution guide and reproducible benchmark script.</p></details></div>
+    <details><summary>How can I contribute?</summary><p>Reproduce a fixture, verify a restored file with an independent gzip tool, or add a regression test. The source package contains the build instructions, contribution guide and reproducible benchmark script. <a href="https://github.com/arcven/OmniPack">View the project on GitHub</a>.</p></details></div>
   </section>
 }
 
 function App() {
   return <><header><div className="wrap top"><Wordmark/><nav aria-label="Main navigation"><a href="#product">Product</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Documentation</a></nav><a href="#lab" className="nav-cta">Open lab</a></div></header>
-    <main className="wrap"><section id="product" className="hero" aria-labelledby="hero-title"><div className="hero-copy"><p className="eyebrow"><span className="ruling"/>Open-source storage intelligence</p><h1 id="hero-title">Your storage<br/>can do <em>more.</em></h1><p className="lede">Explore what your files can save. OmniPack measures compression locally and verifies that you can recover the original bytes.</p><div className="actions"><a className="primary" href="#lab">Try compression lab</a><a className="secondary" href="#documentation">Read the guide</a></div></div><Profile/></section>
+    <main className="wrap"><section id="product" className="hero" aria-labelledby="hero-title"><div className="hero-copy"><p className="eyebrow"><span className="ruling"/>Open-source storage intelligence</p><h1 id="hero-title">Your storage<br/>can do <em>more.</em></h1><p className="lede">Explore what your files can save. OmniPack measures compression locally and verifies that you can recover the original bytes.</p><div className="actions"><a className="primary" href="#lab">Try compression lab</a><a className="secondary" href="https://github.com/arcven/OmniPack/releases/tag/v0.2.0">Download OmniPack</a></div></div><Profile/></section>
     <Lab/>
     <section className="section desktop-detail" aria-labelledby="desktop-heading">
       <div className="section-heading"><div><span className="eyebrow">Windows desktop</span><h2 id="desktop-heading">Inside the storage analyzer</h2></div></div>
@@ -58,4 +58,4 @@ function App() {
     <Benchmarks/><Calculator/><Docs/></main>
     <footer><div className="wrap"><Wordmark/><span>More storage. Same data. Full control.</span><a href="#product">Back to top</a></div></footer></>
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.getElementById('root')!).render(new URLSearchParams(location.search).has('embedded') ? <main className="wrap embedded"><Lab/></main> : <App/>)

@@ -74,9 +74,26 @@ try{
   await until('document.querySelector(".result pre")?.textContent.includes("actual_reclaimed_bytes")')
   const batch=JSON.parse(await evalJs('document.querySelector(".result pre").textContent'))
   assert.equal(batch.verified,2);assert.equal(batch.failed,0)
+  await click('Compression')
+  const frame = 'document.querySelector("iframe").contentDocument'
+  await until('Boolean('+frame+'?.querySelector("#lab h2"))')
+  await evalJs('Array.from('+frame+'.querySelectorAll("button")).find(b=>b.textContent==="Use a sample").click()')
+  await until(frame+'.querySelector(".drop strong").textContent==="events.ndjson"')
+  await evalJs(frame+'.querySelector("#lab .primary").click()')
+  await until(frame+'.querySelector(".result code")?.textContent==="0f6c6d2fa84d077cae2bb56a95ab50806c6ea1dc20567ce377751edc19e10cbf"')
+  await evalJs(`(async()=>{
+    const doc=${frame};const canvas=doc.createElement('canvas');canvas.width=320;canvas.height=200;
+    const ctx=canvas.getContext('2d');for(let i=0;i<800;i++){ctx.fillStyle='hsl('+i+' 78% 51%)';ctx.fillRect(i*31%315,i*13%196,9,7)}
+    const blob=await new Promise(ok=>canvas.toBlob(ok,'image/jpeg',1));const transfer=new DataTransfer();
+    transfer.items.add(new File([blob],'fixture.jpg',{type:'image/jpeg'}));doc.querySelector('.drop').dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:transfer}))
+  })()`)
+  await until(frame+'.querySelector(".drop strong").textContent==="fixture.jpg"')
+  await evalJs(frame+'.querySelector("#lab .primary").click()')
+  await until(frame+'.querySelector(".result a[download]")?.download==="fixture.jpg"')
+  assert.equal(await evalJs(frame+'.querySelector(".result a[download]").textContent'),'Save smaller copy')
   await click('Settings');await evalJs('document.querySelector("main select").value="light";document.querySelector("main select").dispatchEvent(new Event("change",{bubbles:true}))')
   await until('document.documentElement.dataset.theme==="light"')
-  console.log('Packaged desktop passed drive enumeration, real folder picker, five-file scan, duplicate review, plan approval, batch verification and theme change.')
+  console.log('Packaged desktop passed drive discovery, folder scan, duplicate review, batch verification, shared lab gzip and JPEG conversion, and theme change.')
 }finally{
   ws?.close();if(app.exitCode===null)app.kill()
   await sleep(1200)

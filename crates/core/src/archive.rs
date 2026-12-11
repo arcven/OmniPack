@@ -13,7 +13,6 @@ use tempfile::NamedTempFile;
 
 const MAGIC: &[u8; 8] = b"OMNIPK01";
 pub const HEADER: u64 = 96;
-pub const MAX_SIZE: u64 = 16 * 1024 * 1024 * 1024;
 const BLOCK: usize = 128 * 1024;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -52,14 +51,14 @@ pub(crate) fn transfer(
 ) -> Result<(u64, [u8; 32])> {
     let mut buf = vec![0; BLOCK];
     let mut sha = Sha256::new();
-    let mut bytes = 0;
+    let mut bytes = 0u64;
     loop {
         checkpoint(stop)?;
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        bytes += n as u64;
+        bytes = bytes.checked_add(n as u64).context("Byte count overflow")?;
         ensure!(bytes <= limit, "Size exceeds verified bounds");
         writer.write_all(&buf[..n])?;
         sha.update(&buf[..n]);
@@ -155,8 +154,9 @@ pub fn pack(
     let (dir, dest) = paths::new_output(dest)?;
     let mut src = omnipack_platform::open_read(root, source)?;
     let size = src.metadata()?.len();
-    ensure!(size <= MAX_SIZE, "Source exceeds the 16 GiB limit");
-    space(&dir.path, size + size / 50 + HEADER + 4096)?;
+    // Output size depends on the codec. Highly compressible inputs can be much
+    // larger than the available scratch space. Failed writes discard the temp file.
+    space(&dir.path, HEADER)?;
     let (n, hash) = transfer(
         &mut src,
         &mut io::sink(),
@@ -236,8 +236,8 @@ fn unpack_stream(
     let size = u64::from_le_bytes(h[16..24].try_into()?);
     let packed = u64::from_le_bytes(h[24..32].try_into()?);
     ensure!(
-        size <= MAX_SIZE
-            && packed <= MAX_SIZE + MAX_SIZE / 50 + 4096
+        packed <= size.saturating_add(size / 50).saturating_add(4096)
+            && (codec != Codec::Store || packed == size)
             && packed.checked_add(HEADER) == Some(f.metadata()?.len()),
         "Invalid archive bounds"
     );

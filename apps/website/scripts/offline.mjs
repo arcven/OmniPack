@@ -21,7 +21,7 @@ const shot='data:image/png;base64,'+(await readFile(resolve(base,'public/desktop
 const script=assets.outputFiles.find(f=>f.path.endsWith('.js')).text.replaceAll('./mark.svg',logo).replaceAll('./desktop-scan.png',shot).replace(/<\/script/gi,'<\\/script')
 const style=assets.outputFiles.find(f=>f.path.endsWith('.css')).text
 const hash=s=>"'sha256-"+createHash('sha256').update(s).digest('base64')+"'"
-const policy="default-src 'none'; script-src "+hash(script)+"; style-src "+hash(style)+"; img-src data:; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+const policy="default-src 'none'; script-src "+hash(script)+"; style-src "+hash(style)+"; img-src data: blob:; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
 const notices=(await readFile(resolve(base,'public/THIRD-PARTY.txt'),'utf8')).replaceAll('--','—')
 const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="'+policy+'"><title>OmniPack · Local storage intelligence</title><link rel="icon" href="'+logo+'"><style>'+style+'</style></head><body><a class="skip" href="#lab">Skip to compression lab</a><div id="root"></div><script>'+script+'</script><!--'+notices+'--></body></html>'
 await writeFile(resolve(target),html)

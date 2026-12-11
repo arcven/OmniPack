@@ -1,6 +1,6 @@
 # OmniPack browser laboratory
 
-The static website runs its gzip and SHA-256 work in a Web Worker. Open the site over HTTPS or localhost. The page can read the one file selected or dropped by its visitor. The 8 MiB limit accommodates the full-buffer hash interface. Larger native files belong in the Windows tools.
+The static website runs its gzip and SHA-256 work in a Web Worker. Open the site over HTTPS or localhost. The page can read the one file selected or dropped by its visitor. Small jobs use Web Crypto. Large jobs use streamed hashing and browser-local storage. Selecting media also offers a same-format re-encode.
 
 ## Develop and verify
 
@@ -19,9 +19,11 @@ Open the localhost address printed by Vite. Use the production preview for testi
 
 To generate the independent local HTML edition, run `node scripts/offline.mjs OmniPack-Lab.html` here. It embeds its worker, script, styling and logo and uses content hashes for the page's inline script and style permissions. The same browser integration test accepts its path in `OMNIPACK_OFFLINE_HTML`.
 
-The worker reads 64 KiB slices for compression. It limits encoded output to 8 MiB plus 64 KiB and reconstructed output to the input length, with an 8 MiB absolute ceiling. SHA-256 uses full buffers, sequentially, and requires a secure context. The output buffers are transferred from the worker and held for downloads. Browser memory also includes codec state, the selected Blob, temporary chunks and object URLs. Closing the tab or replacing the result releases its download URLs. Cancel terminates the dedicated worker. Runtime memory overhead can vary by browser.
+For exact archives, jobs up to 8 MiB use bounded arrays as a fast path. Larger jobs incrementally hash, compress and decode the entire input. A hosted page can use origin-private temporary files for compressed and restored data. Other contexts use browser-managed Blob storage. The restored stream must match both the input length and SHA-256. The restored download uses the original filename and extension.
 
-A verified run checks equal byte length and SHA-256 across the original and the reconstructed default file contents. Both can be saved as new downloads. Embedded filesystem metadata is outside this format. The page performs no upload, network telemetry, system scan or desktop IPC. No result is persisted by the website.
+Same-format mode supports JPEG, MP4, MOV and WebM and explicitly discloses re-encoding and possible quality and metadata changes. JPEG uses the browser’s image decoder and encoder at original displayed dimensions. Mediabunny and WebCodecs handle supported single-video-track files. Re-encoded videos retain the container and are checked for recognized track counts, displayed dimensions, duration and a decodable first frame. A size comparison selects the smaller output. Device codecs, available working memory, browser quotas and filesystem limits apply.
+
+Cancelling stops the worker. Starting a new job or clearing the result releases its object URLs and temporary directory. A hard shutdown can leave temporary browser files. On compatible hosted origins, future sessions remove abandoned job directories older than seven days. Browsers can also clear site storage through settings.
 
 ## Benchmarks and calculator
 

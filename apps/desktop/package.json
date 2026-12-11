@@ -1,12 +1,12 @@
 {
   "name": "omnipack-desktop-ui",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "lint": "tsc --noEmit --noUnusedLocals --noUnusedParameters",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && npm --prefix ../website run build -- --outDir ../desktop/dist/lab --emptyOutDir",
     "tauri": "tauri"
   },
   "dependencies": {
