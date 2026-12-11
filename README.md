@@ -6,7 +6,11 @@ OmniPack is a local-first Windows storage analysis and verified archival tool. T
 
 ## Compress a file on your device
 
-[Open the browser lab](https://arcven.github.io/OmniPack/#lab) · [Download OmniPack 0.2.0 for Windows or offline use](https://github.com/arcven/OmniPack/releases/tag/v0.2.0)
+[Open the browser lab](https://arcven.github.io/OmniPack/#lab) · [Download OmniPack 0.2.1 for Windows or offline use](https://github.com/arcven/OmniPack/releases/tag/v0.2.1)
+
+Choose a file and compress it. When the result is smaller, supported browsers and the Windows lab offer **Keep original** or **Replace original**. The prompt shows both sizes and the filename. Same-format replacement overwrites the selected media after approval. For gzip, choose the original folder. OmniPack saves a new sibling archive, reads it back, verifies the recovered contents and checks the source again before removing the original. An existing archive blocks replacement. Browsers without writable file access offer a download.
+
+In the Windows analyzer, archive creation, recovery and batch operations show their results and output paths. **Show in folder** opens the saved location. **Export report as JSON** saves a separate report.
 
 Open the standalone **OmniPack-Lab.html** from the release downloads in a current browser, or open **Compression** in the Windows app. Files stay on your device. On phones, open the hosted page in a browser that supports Web Workers, compression streams and the codecs your file needs.
 

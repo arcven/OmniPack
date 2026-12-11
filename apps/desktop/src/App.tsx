@@ -22,7 +22,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import "./style.css";
-import {MeasuredReport} from "./Reports";
+import {OperationResult,OutputLocation} from "./OperationResult";
 
 const nav = [
   ["Overview", LayoutDashboard],
@@ -151,6 +151,8 @@ function App() {
     [progress, setProgress] = useState<EventData>(),
     [report, setReport] = useState<unknown>(),
     [reportPage, setReportPage] = useState<Page>(),
+    [reportKind, setReportKind] = useState(""),
+    [exported, setExported] = useState(""),
     [approve, setApprove] = useState(false);
   const [tele, setTele] = useState<Telemetry>(),
     [cpu, setCpu] = useState<number>(),
@@ -159,6 +161,14 @@ function App() {
     >([]);
   const [theme, setTheme] = useState(stored("theme", "dark")),
     [density, setDensity] = useState(stored("density", "comfortable"));
+  useEffect(() => {
+    const refresh=(e:MessageEvent)=>{
+      if(e.origin!==location.origin || e.source!==document.querySelector<HTMLIFrameElement>('.media-lab')?.contentWindow || e.data?.type!=='omnipack-file-replaced')return;
+      setScan(undefined);setPlan(undefined);setApprove(false);setNativeReview(undefined);setReport(undefined);setRows([]);setEntry(undefined);
+    };
+    window.addEventListener('message',refresh);
+    return ()=>window.removeEventListener('message',refresh);
+  }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.density = density;
@@ -243,11 +253,15 @@ function App() {
     setOffset(0);
     setEntry(undefined);
     setError("");
+    setExported("");
   }
+  const openFolder = (path:string) => {invoke("show_output_folder",{path}).catch(e=>setError(String(e)))};
   async function work(action: Action, place: Page = page) {
     if (busy) return;
     if(action.kind==="native_review" || action.kind==="native_apply"){setNativeApproved(false);setNativeReview(undefined)}
     setBusy(action.kind);
+    if (!["export","export_plan","export_catalog"].includes(action.kind)) setReport(undefined);
+    setExported("");
     setProgress(undefined);
     setError("");
     try {
@@ -261,19 +275,20 @@ function App() {
         setScan(value as Summary);
         setPlan(undefined);
         setApprove(false);
-        go("Storage Analyzer");
+        go((["AI Models","Smart Cleanup","Duplicate Files","Optimization Plans"] as Page[]).includes(place) ? place : "Storage Analyzer");
       }
       if (action.kind === "plan") {
         setPlan(value as Plan);
         setApprove(false);
       }
-      if (action.kind === "apply") setApprove(false);
+      if (action.kind === "apply") {setApprove(false);setPlan(undefined)}
       if (action.kind === "native_review") setNativeReview(value as NativeReview);
       if (action.kind === "native_apply"){setScan(undefined);setPlan(undefined);setApprove(false)}
       if (!["export","export_plan","export_catalog"].includes(action.kind)) {
         setReport(value);
         setReportPage(place);
-      }
+        setReportKind(action.kind);
+      } else setExported((value as {saved:string}).saved);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -409,7 +424,7 @@ function App() {
       </div>
     </>
   ) : (
-    <p className="empty">Start a read-only scan to populate this view.</p>
+    <div className="empty"><p>Choose a folder to see its files here.</p>{button("Analyze a folder",{kind:"folder"})}</div>
   );
   const explanatory: Partial<Record<Page, string>> = {
     "Full PC Scan":
@@ -425,7 +440,7 @@ function App() {
     "Optimization Plans":
       "Sample eligible files, compare LZ4 and Zstandard, and review a batch of verified archive copies.",
     Compression:
-      "Create a separate Zstandard archive and verify its reconstructed bytes before saving.",
+      "Choose a file, compare its size after compression, then decide whether to replace the original or save a copy.",
     Recovery:
       "Verify an OmniPack archive or restore its original bytes to a new data file.",
     "Benchmark Laboratory":
@@ -604,7 +619,7 @@ function App() {
         {page === "Optimization Plans" && (
           <>
             {button("Build archive plan", { kind: "plan" }, true, !scan)}
-            {!scan && <p>Analyze a folder or drive first.</p>}
+            {!scan && <div><p>Analyze a folder to build a plan.</p>{button("Analyze a folder",{kind:"folder"})}</div>}
             {plan && (
               <>
                 <div className="metrics">
@@ -660,6 +675,7 @@ function App() {
             )}
           </>
         )}
+        {page === "Duplicate Files" && !scan && <div><p>Analyze a folder to find duplicates.</p>{button("Analyze a folder",{kind:"folder"})}</div>}
         {page === "Duplicate Files" &&
           button(
             "Find exact duplicate groups",
@@ -668,8 +684,9 @@ function App() {
             !scan,
           )}
         {page === "Compression" && <iframe className="media-lab" src="./lab/index.html?embedded=1" title="File and media compression"/>}
-          {page === "Compression" &&
-          button("Choose a file to archive", { kind: "pack" }, true)}
+        {page === "Compression" && <details><summary>Save a separate OmniPack archive (.omni)</summary>
+          <p>Create a verified archive for the Recovery tool. The original stays in place.</p>
+          {button("Save .omni archive", { kind: "pack" })}</details>}
         {page==="Compression" && nativeAvailable && <section><h2>Experimental NTFS compression</h2>
           <p>Review one eligible text file for compression or expansion at its existing path. Keep a separate backup. This operation records a journal and verifies the primary file contents.</p>
           {button("Review a text file",{kind:"native_review"})}
@@ -697,7 +714,7 @@ function App() {
                 </b>
                 <p>
                   {v.executable_present
-                    ? "Scanner executable found · definition status unknown"
+                    ? "Scanner available for a folder scan"
                     : "Scanner unavailable at supported path"}
                 </p>
               </div>
@@ -734,7 +751,7 @@ function App() {
         )}
         {page === "About" && (
           <section>
-            <h2>OmniPack 0.2.0</h2>
+            <h2>OmniPack 0.2.1</h2>
             <p>More storage. Same data. Full control.</p>
             <p>
               Windows engineering preview · MIT license. OmniPack uses local
@@ -744,22 +761,12 @@ function App() {
             </p>
           </section>
         )}
-        {reportPage===page && <MeasuredReport value={report}/>}
+        {exported && <section role="status"><h2>Export saved</h2><OutputLocation path={exported} open={openFolder}/></section>}
         {reportPage === page &&
           report != null &&
-          !["folder", "drives"].includes(busy) && (
-            <details
-              className="result"
-              open={
-                !["Overview", "Full PC Scan", "Optimization Plans"].includes(
-                  page,
-                )
-              }
-            >
-              <summary>Operation report</summary>
-              <pre>{JSON.stringify(report, null, 2).slice(0, 80000)}</pre>
-              {button("Export full JSON", { kind: "export" })}
-            </details>
+          !busy && (
+            <><OperationResult kind={reportKind} value={report} open={openFolder}/>
+              {reportKind!=="native_review" && button("Export report as JSON", { kind: "export" })}</>
           )}
         {busy && (
           <div className="progress" role="status">
@@ -785,7 +792,7 @@ function App() {
             ? "Memory available " + bytes(tele.available_memory_bytes)
             : "Telemetry unavailable"}
         </span>
-        <span>v0.2.0</span>
+        <span>v0.2.1</span>
       </footer>
     </div>
   );

@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 import {spawn, execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {createServer} from 'node:net'
-import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises'
-import {resolve, join} from 'node:path'
+import {mkdtemp, mkdir, writeFile, readFile, rm} from 'node:fs/promises'
+import {resolve, join, relative, isAbsolute} from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {createRequire} from 'node:module'
+import {checkReplacement} from '../../website/tests/replacement.mjs'
 import {setTimeout as sleep} from 'node:timers/promises'
 
 const run=promisify(execFile)
@@ -71,12 +73,38 @@ try{
   const out=join(testing,'verified-archives');await mkdir(out)
   await evalJs('document.querySelector(".approval input").click()')
   await click('Choose destination and run');await choose(out)
-  await until('document.querySelector(".result pre")?.textContent.includes("actual_reclaimed_bytes")')
-  const batch=JSON.parse(await evalJs('document.querySelector(".result pre").textContent'))
-  assert.equal(batch.verified,2);assert.equal(batch.failed,0)
+  await until('document.querySelector(".result h2")?.textContent==="Batch complete"')
+  const quantities=await evalJs('Array.from(document.querySelectorAll(".result dd"),node=>node.textContent)')
+  assert.deepEqual(quantities,['2','0','0 bytes'])
+  assert.ok((await evalJs('document.querySelector(".result .output-location code").textContent')).startsWith(out))
+  assert.equal(await evalJs('document.querySelector("pre")===null'),true)
+  const batchDir=await evalJs('document.querySelector(".result .output-location code").textContent')
+  const pickFile=async path=>{
+    const child=relative(testing,path)
+    assert.ok(child && !child.startsWith('..') && !isAbsolute(child))
+    await run('python',[fileURLToPath(new URL('./choose.py',import.meta.url)),String(app.pid),path],{windowsHide:true,timeout:40000})
+  }
+  await click('Operation History');await click('Open batch journal');await pickFile(join(batchDir,'journal.jsonl'))
+  await until('document.querySelector(".result ol")?.textContent.includes("2 verified, 0 failed")')
+  await click('Benchmark Laboratory');await click('Benchmark a file');await pickFile(join(input,'sensor-notes.txt'))
+  await until('document.querySelectorAll("main tbody tr").length===4')
+  await click('Smart Cleanup');await until('document.body.textContent.includes("No matching files")')
+  await click('AI Models');await until('document.body.textContent.includes("No matching files")')
+  await click('Compression')
+  await evalJs('Array.from(document.querySelectorAll("main summary")).find(x=>x.textContent.includes("separate OmniPack archive")).click()')
+  const source=join(input,'sensor-notes.txt'), archive=join(testing,'fixture.omni'), restored=join(testing,'restored.txt')
+  await click('Save .omni archive');await pickFile(source);await pickFile(archive)
+  await until('document.querySelector(".result h2")?.textContent==="Archive saved and verified"')
+  assert.equal(await evalJs('document.querySelector(".result .output-location code").textContent'),archive)
+  await click('Recovery');await click('Verify an archive');await pickFile(archive)
+  await until('document.querySelector(".result h2")?.textContent==="Archive verified"')
+  await click('Restore to a new file');await pickFile(archive);await pickFile(restored)
+  await until('document.querySelector(".result h2")?.textContent==="File restored and verified"')
+  assert.deepEqual(await readFile(restored),await readFile(source))
   await click('Compression')
   const frame = 'document.querySelector("iframe").contentDocument'
   await until('Boolean('+frame+'?.querySelector("#lab h2"))')
+  assert.equal(await evalJs('typeof document.querySelector("iframe").contentWindow.showOpenFilePicker'),'function')
   await evalJs('Array.from('+frame+'.querySelectorAll("button")).find(b=>b.textContent==="Use a sample").click()')
   await until(frame+'.querySelector(".drop strong").textContent==="events.ndjson"')
   await evalJs(frame+'.querySelector("#lab .primary").click()')
@@ -91,9 +119,17 @@ try{
   await evalJs(frame+'.querySelector("#lab .primary").click()')
   await until(frame+'.querySelector(".result a[download]")?.download==="fixture.jpg"')
   assert.equal(await evalJs(frame+'.querySelector(".result a[download]").textContent'),'Save smaller copy')
+  const {chromium}=createRequire(new URL('../../website/package.json',import.meta.url))('playwright')
+  const inspected=await chromium.connectOverCDP('http://127.0.0.1:'+port)
+  try {
+    const lab=inspected.contexts().flatMap(context=>context.pages()).flatMap(page=>page.frames())
+      .find(frame=>frame.url().includes('/lab/index.html'))
+    assert.ok(lab,'Shared compression frame must be loaded')
+    await checkReplacement(lab)
+  } finally {await inspected.close()}
   await click('Settings');await evalJs('document.querySelector("main select").value="light";document.querySelector("main select").dispatchEvent(new Event("change",{bubbles:true}))')
   await until('document.documentElement.dataset.theme==="light"')
-  console.log('Packaged desktop passed drive discovery, folder scan, duplicate review, batch verification, shared lab gzip and JPEG conversion, and theme change.')
+  console.log('Packaged desktop passed scan, duplicates, batch, history, benchmarks, archive saving and recovery, JPEG and gzip replacement, and settings.')
 }finally{
   ws?.close();if(app.exitCode===null)app.kill()
   await sleep(1200)

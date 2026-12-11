@@ -1,4 +1,5 @@
-import { firefox, webkit, devices } from 'playwright'
+import { chromium, firefox, webkit, devices } from 'playwright'
+import { checkReplacement } from './replacement.mjs'
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -49,4 +50,10 @@ try{
     console.log(name+' passed streamed 12 MiB recovery and a same-format JPEG on the test host.')
   }finally{await browser?.close()}
  }
+ const edge=await chromium.launch({channel:'msedge'})
+ try {
+   const page=await edge.newPage()
+   await page.goto('http://127.0.0.1:'+server.address().port)
+   await checkReplacement(page)
+ } finally {await edge.close()}
 }finally{server.closeAllConnections();await new Promise(done=>server.close(done))}

@@ -1,6 +1,6 @@
-# OmniPack 0.2.0 engineering preview
+# OmniPack 0.2.1 engineering preview
 
-The Windows analyzer and browser file compressor share one source distribution. The table records the implemented behavior and remaining release gates. [Public release downloads](https://github.com/arcven/OmniPack/releases/tag/v0.2.0) · [Hosted compression lab](https://arcven.github.io/OmniPack/#lab)
+The Windows analyzer and browser file compressor share one source distribution. The table records the implemented behavior and remaining release gates. [Public release downloads](https://github.com/arcven/OmniPack/releases/tag/v0.2.1) · [Hosted compression lab](https://arcven.github.io/OmniPack/#lab)
 
 ## Feature acceptance
 
@@ -32,10 +32,12 @@ The Windows analyzer and browser file compressor share one source distribution. 
 | Browser compression laboratory | Implemented and tested | Web Worker, gzip, matching SHA-256 and original-name downloads. Large files use streamed verification and temporary storage. JPEG, MP4, MOV and WebM support explicitly selected, potentially lossy same-format encoding. The browser and Windows app share the lab. |
 | Branding, static website, research and repository | Implemented and tested | SVG assets, ICO, wordmark, social preview, responsive static site, installation guide, architecture, format, experimental methodology and recorded results. |
 | Windows packages | Implemented and tested | x64 binaries and unsigned NSIS installer built locally. WebView2 is required for the desktop. Clean-machine installation, upgrade and uninstall are outstanding release gates. |
-| GitHub and website publication | Published | The v0.2.0 prerelease includes an unsigned Windows installer, portable ZIP, source ZIP, offline HTML and checksum manifest. GitHub Pages serves the static lab from the gh-pages branch. The public site passed a download and independent gzip recovery test. |
+| GitHub and website publication | Published | The v0.2.1 prerelease includes an unsigned Windows installer, portable ZIP, source ZIP, offline HTML and checksum manifest. GitHub Pages serves the static lab from the gh-pages branch. The public site passed a download and independent gzip recovery test. |
 | Advanced product scope | Planned | Virtual drive, chunk deduplication, enterprise deployment, automatic migration, malware remediation, model-specific compression and disk-wide native modification are outside this preview. |
 
 ## Checks and interpretation
+
+- Single-file replacement requires explicit confirmation and a smaller candidate. Same-format writes request permission to update the chosen file. Gzip replacement verifies a new sibling archive before removing the selected original. Regression tests exercise keeping the original, a changed source, a wrong folder, an existing archive, and actual stored bytes after replacement. [Replacement tests](apps/website/tests/replacement.mjs)
 
 - Firefox and WebKit with an iPhone viewport each verified a 12 MiB archive and produced a smaller same-format JPEG on the Windows test host. Edge verified a 256 MiB archive against an independent hash of the restored download. MP4, MOV and WebM test downloads decoded with audio in FFmpeg. Physical phone testing remains open. [Cross-engine checks](apps/website/tests/engines.mjs)
 

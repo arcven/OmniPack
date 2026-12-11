@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 engineering preview
+
+- Added per-file replacement approval, measured size comparison, stale-source checks and verified writes. Gzip replacement requires the original folder and a new archive name.
+- Replaced the desktop's raw operation report with readable results for compression, recovery, batch jobs, scanners and operation history. Exports show the saved path. Folder-based views can start their own scan.
+
 ## 0.2.0 engineering preview
 
 - Exact archives stream beyond the previous browser and native input limits. Browser recovery preserves the original filename.

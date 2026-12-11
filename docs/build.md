@@ -29,9 +29,9 @@ The local preview was compiled with the optional `experimental-ntfs` feature for
 
 ## Publish with an authorized GitHub account
 
-The [OmniPack release](https://github.com/arcven/OmniPack/releases/tag/v0.2.0) is public. The [live browser lab](https://arcven.github.io/OmniPack/#lab) deploys from the root of `gh-pages`. This release was packaged locally and the published assets were compared with the local SHA-256 manifest.
+The [OmniPack release](https://github.com/arcven/OmniPack/releases/tag/v0.2.1) is public. The [live browser lab](https://arcven.github.io/OmniPack/#lab) deploys from the root of `gh-pages`. This release was packaged locally and the published assets were compared with the local SHA-256 manifest.
 
-The tagged repository stores optional GitHub Actions definitions in `docs/github-workflows/`. An account authorized to manage workflows can place them in `.github/workflows/`. The source ZIP includes those definitions at their active paths. The following procedure also applies to a new repository.
+The tagged repository stores optional GitHub Actions definitions in `docs/github-workflows/`. An account authorized to manage workflows can place them in `.github/workflows/`. The 0.2.1 source ZIP includes the same templates as the public tag. The following procedure also applies to a new repository.
 
 1. Create an empty public repository under the account or organization that will maintain OmniPack. Use a name available there. Enable private vulnerability reporting.
 2. From the local source checkout, add that repository's actual Git remote and push the main branch. Review the source and licenses before the first push. Release packages must exclude scan plans, test profiles, journals and personal paths.
