@@ -59,6 +59,7 @@ enum Method {
     Lz4,
     Zstd,
     Xz,
+    Weights,
 }
 impl From<Method> for archive::Codec {
     fn from(m: Method) -> Self {
@@ -67,6 +68,7 @@ impl From<Method> for archive::Codec {
             Method::Lz4 => Self::Lz4,
             Method::Zstd => Self::Zstd,
             Method::Xz => Self::Xz,
+            Method::Weights => Self::Weights,
         }
     }
 }
@@ -174,6 +176,10 @@ enum Cmd {
     DefenderStatus,
     DefenderHistory,
     ClamDiagnostics,
+    ClamUpdate {
+        #[arg(long)]
+        install: bool,
+    },
     DefenderScan {
         #[arg(value_parser=["quick","full"])]
         mode: String,
@@ -389,6 +395,7 @@ fn run() -> Result<()> {
         )?,
         Cmd::InspectModel { source } => omnipack_core::models::inspect(&source)?,
         Cmd::DefenderHistory => security::detection_history()?,
+        Cmd::ClamUpdate { install } => omnipack_core::antivirus::refresh(install, &mut progress)?,
         Cmd::ClamDiagnostics => security::clam_diagnostics()?,
         Cmd::DefenderScan {
             mode,
@@ -396,7 +403,7 @@ fn run() -> Result<()> {
         } => security::system_scan(&mode, allow_vendor_remediation, &mut progress)?,
         Cmd::SecurityStatus => security::status(),
         Cmd::DefenderStatus => security::defender_details()?,
-        Cmd::SecurityScan { engine, scope } => security::scan(&engine, &scope)?,
+        Cmd::SecurityScan { engine, scope } => security::scan(&engine, &scope, &mut progress)?,
     };
     if let Some(path) = cli.output {
         jobs::save_json(&path, &value)?;

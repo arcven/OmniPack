@@ -10,12 +10,21 @@ New-Item -ItemType Directory -Path $env:OMNIPACK_TEST_DIR
 cargo test --locked --workspace --features experimental-ntfs
 cargo test --locked --workspace --features experimental-ntfs -- --ignored --nocapture
 cargo build --locked --release --workspace --features experimental-ntfs
+python benchmarks/restart_cli.py --bin target/release --scratch $env:OMNIPACK_TEST_DIR
 python benchmarks/release_acceptance.py --bin target/release --scratch $env:OMNIPACK_TEST_DIR --evidence "$env:OMNIPACK_TEST_DIR\result.json"
 ```
 
 For exact photo and audio tests, extract the Windows static x64 package from [libjxl 0.13.0](https://github.com/libjxl/libjxl/releases/tag/v0.13.0) and [Xiph FLAC 1.5.0](https://downloads.xiph.org/releases/flac/flac-1.5.0-win.zip) separately. Append `--jxl-tools <directory-containing-cjxl-and-djxl> --flac-tools <Win64-directory>` to the Python command. Use fresh evidence paths. The application checks pinned hashes before running tools. These codecs are optional and distributed separately. Recovery uses `djxl photo.jxl new.jpg` and `flac -d --keep-foreign-metadata audio.flac -o new.wav`. Compare the recovered file hash with the original.
 
 On an isolated Windows host with ClamAV and definitions in its supported installation, append `--clamav`. This checks the engine and signatures and requires a successful benign directory scan. An unavailable scanner fails this opt-in test. Defender folder checks use `omnipack security-scan defender <fresh-fixture-folder>`. For quick and full scans, use a disposable VM with known policy. Review Windows Security before selecting either mode. Record the actual exit code, elapsed time and any vendor events. Keep all personal scan history out of release artifacts.
+
+On a Windows computer with Defender and the managed ClamAV engine, set the following environment variable before running the packaged desktop suite. This opts into real folder and file scans over the generated fixtures. The suite leaves quick and full system scans unapproved.
+
+```powershell
+$env:OMNIPACK_TEST_SCANNERS="1"
+```
+
+The CLI supports `clam-update --install` for an explicit first setup, `clam-update` for definition refresh, `clam-diagnostics` for the database version and `security-scan clamav <file-or-folder>` for a scan. A system ClamAV installation can maintain its own databases. The tests use an isolated custom hash database for one harmless text file to check a positive vendor return code. This database never enters the installed signatures or normal application scan.
 
 ## Desktop, browser and packages
 

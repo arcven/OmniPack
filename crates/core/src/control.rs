@@ -18,6 +18,13 @@ pub enum Profile {
     Maximum,
 }
 impl Profile {
+    pub fn memory_ceiling(self) -> Option<u64> {
+        match self {
+            Self::Quiet => Some(384 << 20),
+            Self::Balanced => Some(768 << 20),
+            Self::Maximum => None,
+        }
+    }
     /// Transfer buffer bytes, total streaming throughput per second, and maximum active worker fraction.
     pub fn limits(self) -> (usize, u64, f64) {
         match self {
@@ -32,6 +39,7 @@ struct Budget {
     paused: Arc<AtomicBool>,
     since: Instant,
     bytes: u64,
+    usage: Option<omnipack_platform::WorkerUsage>,
 }
 thread_local! {static BUDGET:RefCell<Option<Budget>>=const{RefCell::new(None)};}
 pub fn run<T>(profile: Profile, paused: Arc<AtomicBool>, f: impl FnOnce() -> T) -> T {
@@ -47,6 +55,7 @@ pub fn run<T>(profile: Profile, paused: Arc<AtomicBool>, f: impl FnOnce() -> T) 
             paused,
             since: Instant::now(),
             bytes: 0,
+            usage: omnipack_platform::worker_usage(),
         }))
     }));
     f()
@@ -78,6 +87,7 @@ pub fn wait(stop: &AtomicBool) {
             while b.paused.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(30));
             }
+            b.usage = omnipack_platform::worker_usage();
             b.since = Instant::now();
             b.bytes = 0;
         }
@@ -91,7 +101,17 @@ pub fn wait(stop: &AtomicBool) {
         if active < 0.04 && io < 0.04 {
             return;
         }
-        let target = Duration::from_secs_f64((active / duty).max(io));
+        let mut delay = (active / duty).max(io);
+        let current = omnipack_platform::worker_usage();
+        if let (Some(prev), Some(now)) = (b.usage, current) {
+            let cpu = now.cpu_100ns.saturating_sub(prev.cpu_100ns) as f64 / 10_000_000.;
+            delay = delay.max(cpu / duty);
+            if rate > 0 {
+                delay = delay.max(now.io_bytes.saturating_sub(prev.io_bytes) as f64 / rate as f64)
+            }
+        }
+        b.usage = current;
+        let target = Duration::from_secs_f64(delay);
         while b.since.elapsed() < target && !stop.load(Ordering::Relaxed) {
             thread::sleep(
                 target
@@ -102,4 +122,34 @@ pub fn wait(stop: &AtomicBool) {
         b.since = Instant::now();
         b.bytes = 0;
     })
+}
+
+pub fn memory_check() -> anyhow::Result<()> {
+    BUDGET.with(|slot|{
+        if let Some(b)=slot.borrow().as_ref(){
+            if let (Some(limit),Some(sample))=(b.profile.memory_ceiling(),b.usage){
+                anyhow::ensure!(sample.private_bytes<=limit,"Process memory exceeded this worker profile. Close other work or select a larger profile.");
+            }
+        }
+        Ok(())
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn memory_ceiling_stops_a_worker_at_its_checkpoint() {
+        run(Profile::Quiet, Arc::new(AtomicBool::new(false)), || {
+            BUDGET.with(|s| {
+                s.borrow_mut().as_mut().unwrap().usage = Some(omnipack_platform::WorkerUsage {
+                    private_bytes: 385 << 20,
+                    ..Default::default()
+                })
+            });
+            assert!(memory_check().is_err());
+        });
+        assert!(memory_check().is_ok());
+        #[cfg(windows)]
+        assert!(omnipack_platform::worker_usage().unwrap().private_bytes > 0);
+    }
 }

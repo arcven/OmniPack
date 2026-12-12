@@ -36,8 +36,23 @@ def main():
             folder=root/"benign";folder.mkdir()
             (folder/"sample.txt").write_text("Ordinary storage fixture",encoding="ascii")
             scan,_=call("security-scan","clamav",folder)
-            assert scan["exit_code"]==0, scan["status"]
-            evidence["clamav"]={"version":diag["version_and_signatures"],"benign_exit_code":scan["exit_code"]}
+            assert scan["exit_code"]==0 and scan["summary"]["files"]==1 and scan["summary"]["findings"]==0, scan["status"]
+            evidence["clamav"]={"version":diag["version_and_signatures"],"benign_exit_code":scan["exit_code"],"files":scan["summary"]["files"],"signatures":scan["summary"]["signatures"]}
+            if diag.get("managed"):
+                # A local hash for our own ordinary text. Never add it to the installed databases.
+                engine=Path(os.environ["LOCALAPPDATA"])/"OmniPack"/"ClamAV-1.5.5"/"clamscan.exe"
+                sample=folder/"sample.txt"
+                plain=sample.read_bytes()
+                test_db=root/"fixture.hsb"
+                test_db.write_text(f"{hashlib.sha256(plain).hexdigest()}:{len(plain)}:OmniPack.Benign.QA\n",encoding="ascii")
+                result=subprocess.run([engine,"--database="+str(test_db),sample],capture_output=True)
+                assert result.returncode==1 and b"OmniPack.Benign.QA" in result.stdout
+                assert sample.read_bytes()==plain
+                evidence["clamav"]["isolated_benign_match_code"]=result.returncode
+        for mode in ["quick","full"]:
+            refusal=call("defender-scan",mode,ok=False)
+            assert "remediation" in refusal.lower()
+        evidence["defender_system_consent"]="Quick and full both stopped without acknowledgement"
         trials=[]
         for name,sizes,profile in [("tiny",[4096,6912],"maximum"),("mixed",[65536,300000,1200000],"balanced"),("longer",[4<<20,5<<20,7<<20],"quiet")]:
             scope=root/name;scope.mkdir()
@@ -51,7 +66,7 @@ def main():
             result,_=call("apply",dest,out,"--root",scope,"--approve",digest,"--profile",profile)
             wall=time.perf_counter()-start
             assert result["verified"]==len(sizes) and result["failed"]==0 and result["actual_reclaimed_bytes"]==0
-            trials.append(dict(name=name,profile=profile,bytes=sum(sizes),files=len(sizes),sample_s=plan["estimated_seconds"],estimate_s=result["estimated_with_profile_seconds"],engine_s=result["engine_seconds"],process_wall_s=wall,error_s=wall-result["estimated_with_profile_seconds"]))
+            trials.append(dict(name=name,profile=profile,bytes=sum(sizes),files=len(sizes),sample_s=plan["estimated_seconds"],estimate_s=result["estimated_with_profile_seconds"],engine_s=result["engine_seconds"],process_wall_s=wall,wall_estimate_s=result["estimated_process_wall_seconds"],error_s=wall-result["estimated_process_wall_seconds"],worker_cpu_s=result["worker_cpu_seconds"],process_io_bytes=result["process_io_bytes"],end_private_bytes=result["process_private_bytes"]))
             if name=="tiny":
                 old=list(Path(result["directory"]).glob("*.omni"))
                 resumed,_=call("apply",dest,out,"--resume","--root",scope,"--approve",digest)
@@ -69,11 +84,25 @@ def main():
         for file in [tensors,gguf]:
             model,_=call("inspect-model",file);assert model["tensor_bytes"]==16 and model["tensors"]==1
             archive=out/(file.name+".omni");recovered=out/file.name
-            call("compress",file,archive)
+            call("compress",file,archive,"--codec","weights")
             subprocess.run([restore,archive,recovered],check=True,stdout=subprocess.DEVNULL)
             assert recovered.read_bytes()==file.read_bytes() and struct.unpack("<4f",recovered.read_bytes()[-16:])==(1.5,-2,0,4)
             file.write_bytes(file.read_bytes()[:-1]);call("inspect-model",file,ok=False)
-        evidence["models"]="Two valid headers, two truncations, two byte-identical standalone recoveries"
+            call("compress",file,out/(file.name+"-bad.omni"),"--codec","weights",ok=False)
+        # A tensor spanning full and partial transform blocks, checked outside the decoder.
+        size=32771
+        big=root/"large.safetensors"
+        header=json.dumps({"values":{"dtype":"F32","shape":[size],"data_offsets":[0,size*4]}},separators=(",",":")).encode()
+        header+=b" "*(-len(header)%8)
+        body=b"".join(struct.pack("<f",i/32) for i in range(size))
+        big.write_bytes(struct.pack("<Q",len(header))+header+body)
+        output=out/"matrix.omni"; recovered=out/"matrix.safetensors"
+        proof,_=call("compress",big,output,"--codec","weights")
+        subprocess.run([restore,output,recovered],check=True,stdout=subprocess.DEVNULL)
+        assert recovered.read_bytes()==big.read_bytes() and proof["archive_bytes"]<big.stat().st_size
+        assert struct.unpack("<f",recovered.read_bytes()[-4:])[0]==(size-1)/32
+        evidence["weights"]={"source":big.stat().st_size,"archive":output.stat().st_size,"elements":size}
+        evidence["models"]="Two valid headers, two truncations, two byte-identical weight codec recoveries"
         source=root/"read-mostly.txt";source.write_bytes(b"Ordinary read-mostly fixture, safe and reversible.\n"*40000)
         wof=out/"compressed.txt";v,_=call("wof-copy",source,wof)
         assert wof.read_bytes()==source.read_bytes() and 0<v["allocated_after"]<v["allocated_before"] and v["actual_reclaimed_bytes"]==0

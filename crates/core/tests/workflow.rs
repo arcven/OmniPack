@@ -196,7 +196,14 @@ fn plan_roundtrip_scope_staleness_and_batch_proof() {
 fn cleanup_review_checks_age_and_extension_without_removing_files() {
     use std::time::{Duration, SystemTime};
     let temp = fixture();
-    for name in ["old.tmp", "fresh.tmp", "old.txt"] {
+    for name in [
+        "old.tmp",
+        "old.temp",
+        "fresh.tmp",
+        "old.txt",
+        "old.part",
+        "old.crdownload",
+    ] {
         let path = temp.path().join(name);
         fs::write(&path, b"synthetic contents").unwrap();
         if name.starts_with("old") {
@@ -210,8 +217,10 @@ fn cleanup_review_checks_age_and_extension_without_removing_files() {
     }
     let scan = catalog::scan(&[temp.path().to_owned()], &false.into(), &mut |_, _| {}).unwrap();
     let reviews: Vec<_> = scan.entries.iter().filter(|e| e.cleanup_review).collect();
-    assert_eq!(reviews.len(), 1);
-    assert!(reviews[0].path.ends_with("old.tmp"));
+    assert_eq!(reviews.len(), 2);
+    assert!(reviews.iter().any(|e| e.path.ends_with("old.tmp")));
+    assert!(reviews.iter().any(|e| e.path.ends_with("old.temp")));
+    assert!(reviews.iter().all(|e| !e.eligible));
     assert!(!reviews[0].eligible);
     assert_eq!(fs::read(&reviews[0].path).unwrap(), b"synthetic contents");
 }

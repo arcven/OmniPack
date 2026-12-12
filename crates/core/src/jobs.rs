@@ -54,6 +54,10 @@ pub struct Batch {
     pub estimated_seconds: f64,
     pub profile: crate::control::Profile,
     pub estimated_with_profile_seconds: f64,
+    pub estimated_process_wall_seconds: f64,
+    pub worker_cpu_seconds: Option<f64>,
+    pub process_io_bytes: Option<u64>,
+    pub process_private_bytes: Option<u64>,
     pub engine_seconds: f64,
     pub forecast_error_seconds: f64,
 }
@@ -70,7 +74,8 @@ fn file_seconds(c: &crate::catalog::Candidate, profile: crate::control::Profile)
     let bytes = 4. * c.entry.facts.logical_bytes as f64
         + 2. * c.estimated_archive_bytes.saturating_sub(archive::HEADER) as f64;
     let pacing = if rate == 0 { 0. } else { bytes / rate as f64 };
-    (c.estimated_seconds / duty).max(pacing)
+    // Median per-file journal, open and sync residual from the short Windows trials.
+    (c.estimated_seconds / duty).max(pacing) + 0.050
 }
 pub fn estimate_for_profile(plan: &Plan, profile: crate::control::Profile) -> f64 {
     plan.candidates
@@ -181,7 +186,12 @@ pub fn execute_reviewed(
     }
     let profile = crate::control::active_profile();
     let mut remaining = estimate_for_profile(plan, profile);
+    let before_usage = omnipack_platform::worker_usage();
     let mut batch = Batch {
+        estimated_process_wall_seconds: remaining + 0.065,
+        worker_cpu_seconds: None,
+        process_io_bytes: None,
+        process_private_bytes: None,
         verified: 0,
         reused: 0,
         profile,
@@ -308,6 +318,12 @@ pub fn execute_reviewed(
     }
     batch.cancelled |= stop.load(std::sync::atomic::Ordering::Relaxed);
     batch.engine_seconds = start.elapsed().as_secs_f64();
+    if let (Some(before), Some(after)) = (before_usage, omnipack_platform::worker_usage()) {
+        batch.process_io_bytes = Some(after.io_bytes.saturating_sub(before.io_bytes));
+        batch.process_private_bytes = Some(after.private_bytes);
+        batch.worker_cpu_seconds =
+            Some(after.cpu_100ns.saturating_sub(before.cpu_100ns) as f64 / 10_000_000.);
+    }
     batch.forecast_error_seconds = batch.engine_seconds - batch.estimated_with_profile_seconds;
     event(&mut journal, json!({"event":"finished","summary":batch}))?;
     Ok(batch)

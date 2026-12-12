@@ -19,7 +19,7 @@ fn review_open(
         progress,
     )?;
     ensure!(bytes == facts.logical_bytes, "File changed");
-    let review = json!({"action":"recycle one eligible temporary file","path":path,"identity":facts,"sha256":hex::encode(h),"actual_reclaimed_bytes":0});
+    let review = json!({"action":"recycle one eligible temporary file","category":omnipack_platform::temporary_kind(&path),"path":path,"identity":facts,"sha256":hex::encode(h),"actual_reclaimed_bytes":0});
     let id = jobs::fingerprint(&review)?;
     Ok((file, json!({"review":review,"fingerprint":id})))
 }

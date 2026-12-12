@@ -461,10 +461,10 @@ pub fn cleanup_handle(path: &Path) -> io::Result<File> {
     if !["Documents", "Downloads", "Desktop"]
         .iter()
         .any(|n| p.starts_with(base.join(n)))
-        || !p.extension().is_some_and(|v| v.eq_ignore_ascii_case("tmp"))
+        || crate::temporary_kind(&p).is_none()
     {
         return Err(denied(
-            "Only reviewed .tmp files in Documents, Downloads or Desktop can be recycled",
+            "Only reviewed temporary files or incomplete downloads in Documents, Downloads or Desktop can be recycled",
         ));
     }
     let root = wide(

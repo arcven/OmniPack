@@ -151,6 +151,9 @@ pub fn content_allowed(path: &Path) -> bool {
             | "bin"
             | "dat"
             | "tmp"
+            | "temp"
+            | "part"
+            | "crdownload"
     )
 }
 

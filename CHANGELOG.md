@@ -2,6 +2,10 @@
 
 ## 0.3.0 draft
 
+- Added managed ClamAV setup, pinned component verification, FreshClam updates, single-file scans and scanner history.
+- Added direct vault recovery against recorded hashes, multi-drive restart checkpoints, measured worker counters and memory guards.
+- Added a reversible weight codec for validated models and extended temporary-file review to incomplete downloads.
+
 - Replaced the shared 50,000-file scan cutoff with a disk-backed catalog, root-level coverage and an accessible folder allocation map.
 - Added disk rates, profile-aware estimates, checkpoint controls, saved plans, verified reuse and a local recovery vault.
 - Added per-file Recycle Bin approval with verified backup, tested NTFS rollback and introduced a read-mostly WOF copy.

@@ -61,6 +61,8 @@ enum Action {
         approved: PathBuf,
     },
     Drives {
+        #[serde(default)]
+        resume: bool,
         roots: Vec<String>,
     },
     Duplicates,
@@ -69,6 +71,14 @@ enum Action {
     LoadPlan,
     Vault {
         offset: usize,
+    },
+    VaultFiles {
+        id: i64,
+        offset: usize,
+    },
+    VaultRestore {
+        id: i64,
+        index: usize,
     },
     ExportCatalog,
     Apply {
@@ -101,6 +111,13 @@ enum Action {
         fingerprint: String,
     },
     InspectModel,
+    PackModel,
+    SecurityFile {
+        engine: String,
+    },
+    ClamUpdate {
+        install: bool,
+    },
     DefenderStatus,
     DefenderScan {
         mode: String,
@@ -206,9 +223,11 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
             return Ok(json!(path));
         }
         Action::Folder { .. } | Action::Drives { .. } => {
+            let again = matches!(&action, Action::Drives { resume: true, .. });
+            let drives_job = matches!(&action, Action::Drives { .. });
             let roots = match action {
                 Action::Folder { approved } => vec![confirmed(s, FolderUse::Folder, &approved)?],
-                Action::Drives { roots } => {
+                Action::Drives { roots, .. } => {
                     let drives = omnipack_platform::drives()?;
                     ensure!(!roots.is_empty() && roots.len() <= 32, "Select drives");
                     for root in &roots {
@@ -223,7 +242,12 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
                 }
                 _ => unreachable!(),
             };
-            let v = catalog::indexed_scan(&roots, cancel, &mut tick, 0)?;
+            let v = if drives_job {
+                let checkpoint = ledger(app)?.with_file_name("scan-resume.sqlite3");
+                catalog::resumable_scan(&roots, cancel, &mut tick, &checkpoint, again)?
+            } else {
+                catalog::indexed_scan(&roots, cancel, &mut tick, 0)?
+            };
             let summary = json!({"roots":v.roots,"files":v.files,"coverage":v.coverage,"logical":v.logical_bytes,"allocated":v.allocated_bytes,"categories":v.categories,"protected":v.skipped_protected,"hardlinks":v.skipped_links,"inaccessible":v.inaccessible,"truncated":v.truncated,"errors":v.errors,"cleanup":v.cleanup});
             let mut d = s.data()?;
             d.cleanup = None;
@@ -265,7 +289,8 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
                 )
             )?)
         }
-        Action::Pack => {
+        Action::Pack | Action::PackModel => {
+            let model = matches!(action, Action::PackModel);
             let p = picked(
                 rfd::FileDialog::new()
                     .set_title("Choose a data file to archive")
@@ -285,7 +310,11 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
                 p.parent().context("Missing parent")?,
                 &p,
                 &dest,
-                archive::Codec::Zstd,
+                if model {
+                    archive::Codec::Weights
+                } else {
+                    archive::Codec::Zstd
+                },
                 None,
                 cancel,
                 &mut tick,
@@ -296,6 +325,29 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
             let source = archive_file()?;
             let proof = archive::recover(&source, None, cancel, &mut tick)?;
             json!({"source":source,"proof":proof})
+        }
+        Action::VaultFiles { id, offset } => {
+            omnipack_core::history::archives(&ledger(app)?, id, offset)?
+        }
+        Action::VaultRestore { id, index } => {
+            let page = omnipack_core::history::archives(&ledger(app)?, id, index)?;
+            let entry = &page["entries"][0];
+            let src = PathBuf::from(entry["output"].as_str().context("Missing stored archive")?);
+            let hash = entry["sha256"].as_str().context("No expected digest")?;
+            check_scope(&src)?;
+            let original = PathBuf::from(entry["source"].as_str().context("Missing source name")?);
+            let name = original
+                .file_name()
+                .context("Missing filename")?
+                .to_string_lossy();
+            let out = picked(
+                rfd::FileDialog::new()
+                    .set_title("Restore verified bytes to a new file")
+                    .set_file_name(format!("recovered-{name}"))
+                    .save_file(),
+            )?;
+            let proof = archive::recover_checked(&src, Some(&out), Some(hash), cancel, &mut tick)?;
+            json!({"source":src,"output":out,"proof":proof})
         }
         Action::Restore => {
             let a = archive_file()?;
@@ -499,13 +551,29 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
         Action::DefenderHistory => security::detection_history()?,
         Action::ClamDiagnostics => security::clam_diagnostics()?,
         Action::DefenderStatus => security::defender_details()?,
-        Action::SecurityScan { engine, approved } => {
-            let p = confirmed(s, FolderUse::SecurityScan, &approved)?;
-            let report = security::scan(&engine, &p)?;
-            if report["exit_code"].as_i64() != Some(0) {
+        Action::ClamUpdate { install } => omnipack_core::antivirus::refresh(install, &mut tick)?,
+        Action::SecurityScan { .. } | Action::SecurityFile { .. } => {
+            let (engine, p) = match action {
+                Action::SecurityScan { engine, approved } => {
+                    (engine, confirmed(s, FolderUse::SecurityScan, &approved)?)
+                }
+                Action::SecurityFile { engine } => (
+                    engine,
+                    picked(
+                        rfd::FileDialog::new()
+                            .set_title("Choose one file to scan with this antivirus")
+                            .pick_file(),
+                    )?,
+                ),
+                _ => unreachable!(),
+            };
+            let report = security::scan(&engine, &p, &mut tick)?;
+            if report["review_required"] == true {
                 let mut d = s.data()?;
                 d.quarantined.push(p);
                 d.plan = None;
+            } else {
+                s.data()?.quarantined.retain(|q| q != &p);
             }
             report
         }
@@ -646,11 +714,13 @@ async fn work(app: tauri::AppHandle, action: Action) -> Api<Value> {
                 let dir = approved.join(format!("omnipack-{}", &fingerprint[..16]));
                 Some((
                     "archive batch",
-                    json!({"directory":dir,"journal":dir.join("journal.jsonl")}),
+                    json!({"directory":dir,"journal":dir.join("journal.jsonl"),"fingerprint":fingerprint}),
                 ))
             }
-            Action::Pack => Some(("archive copy", json!({}))),
-            Action::Restore => Some(("restore", json!({}))),
+            Action::Pack | Action::PackModel => Some(("archive copy", json!({}))),
+            Action::SecurityScan{engine,..} | Action::SecurityFile{engine} =>Some(("antivirus check",json!({"engine":engine}))),
+            Action::DefenderScan{mode,..}=>Some(("Defender scan",json!({"mode":mode}))),
+            Action::Restore | Action::VaultRestore{..} => Some(("restore", json!({}))),
             Action::ExactFlac => Some(("exact WAV", json!({}))),
             Action::ExactJpeg => Some(("exact JPEG", json!({}))),
             #[cfg(windows)]
@@ -683,7 +753,7 @@ async fn work(app: tauri::AppHandle, action: Action) -> Api<Value> {
                         "directory",
                         "journal",
                         "sha256",
-                        "actual_reclaimed_bytes",
+                        "actual_reclaimed_bytes", "exit_code","status","elapsed_seconds","review_required",
                         "reversal",
                         "verified",
                         "failed",
@@ -708,7 +778,7 @@ async fn work(app: tauri::AppHandle, action: Action) -> Api<Value> {
                             _ => Value::Null,
                         };
                     }
-                    if v["cancelled"] == true {
+                    if v["review_required"]==true || v["exit_code"].as_i64().is_some_and(|rc|rc!=0){"review required"}else if v["cancelled"] == true {
                         "cancelled"
                     } else if v["failed"].as_u64().unwrap_or(0) > 0 {
                         "partial"

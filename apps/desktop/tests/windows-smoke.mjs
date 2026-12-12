@@ -46,7 +46,7 @@ try{
   ws.onmessage=e=>{const m=JSON.parse(e.data);if(waiting.has(m.id)){waiting.get(m.id)(m);waiting.delete(m.id)}}
   const command=(method,params={})=>new Promise((done,fail)=>{const id=++serial;const timer=setTimeout(()=>fail(Error(method+' timed out')),20000);waiting.set(id,m=>{clearTimeout(timer);m.error?fail(Error(m.error.message)):done(m.result)});ws.send(JSON.stringify({id,method,params}))})
   async function evalJs(expression){const v=await command('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(v.exceptionDetails)throw Error(v.exceptionDetails.exception?.description||v.exceptionDetails.text);return v.result.value}
-  async function until(test){for(let i=0;i<160;i++){if(await evalJs(test))return;await sleep(175)}throw Error('Missing expected app state: '+test+' '+await evalJs('JSON.stringify([document.activeElement?.outerHTML?.slice(0,200),document.querySelector("[role=alert]")?.textContent,document.querySelector("section nav")?.outerHTML,document.querySelector("main")?.innerText.slice(-500)])'))}
+  async function until(test,attempts=160){for(let i=0;i<attempts;i++){if(await evalJs(test))return;await sleep(175)}throw Error('Missing expected app state: '+test+' '+await evalJs('JSON.stringify([document.activeElement?.outerHTML?.slice(0,200),document.querySelector("[role=alert]")?.textContent,document.querySelector("section nav")?.outerHTML,document.querySelector("main")?.innerText.slice(-500)])'))}
   const click=label=>evalJs('Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click()')
   const choose=async path=>{
     await run('python',[fileURLToPath(new URL('./choose.py',import.meta.url)),String(app.pid),path],{windowsHide:true,timeout:40000})
@@ -115,6 +115,36 @@ try{
   await click('Open local recovery vault')
   await until('document.querySelector(".result h2")?.textContent==="Local recovery vault"')
   assert.ok(await evalJs('document.querySelector(".result").textContent.includes('+JSON.stringify(batchDir)+')'))
+  await click('Review files to restore')
+  await until('document.querySelector(".result h2")?.textContent==="Recover archived files"')
+  const vaultName=await evalJs('document.querySelector(".result li b").textContent')
+  const vaultCopy=join(testing,'vault-restore.txt')
+  assert.ok(vaultName.startsWith(input))
+  await click('Verify and restore a copy');await pickFile(vaultCopy)
+  await until('document.querySelector(".result h2")?.textContent==="File restored and verified"')
+  assert.deepEqual(await readFile(vaultCopy),await readFile(vaultName))
+  if(process.env.OMNIPACK_TEST_SCANNERS==='1'){
+    await click('Security')
+    await until('document.querySelector("main")?.innerText.includes("Microsoft Defender")')
+    for(const mode of ['quick','full']){
+      assert.equal(await evalJs('Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="Start '+mode+' scan").disabled'),true)
+    }
+    await click('Read Defender protection and definition status')
+    await until('document.querySelector(".result h2")?.textContent==="Microsoft Defender status"')
+    await click('Scan folder');await choose(input)
+    await until('document.querySelector(".result h2")?.textContent==="Folder scan result"')
+    assert.equal(await evalJs('document.querySelectorAll(".result dd")[1].textContent'),'0')
+    await click('Check ClamAV version and signatures')
+    await until('document.querySelector(".result")?.innerText.includes("Signature database detected")')
+    await evalJs('Array.from(document.querySelectorAll("button")).filter(b=>b.textContent==="Scan file")[1].click()')
+    await pickFile(join(input,'settings.json'))
+    await until('document.querySelector(".result h2")?.textContent==="File scan result"',750)
+    const counts=await evalJs('Array.from(document.querySelectorAll(".result dd"),n=>n.textContent)')
+    assert.equal(counts[0],"ClamAV")
+    assert.equal(counts[1],"0")
+    assert.deepEqual(counts.slice(-2),['1','0'])
+    console.log('Defender folder scan, ClamAV file scan, definitions and system scan consent passed.')
+  }
   await click('Benchmark Laboratory');await click('Benchmark a file');await pickFile(join(input,'sensor-notes.txt'))
   await until('document.querySelectorAll("main tbody tr").length===4')
   await click('Smart Cleanup');await until('document.body.textContent.includes("No matching files")')
@@ -158,7 +188,7 @@ try{
   } finally {await inspected.close()}
   await click('Settings');await evalJs('document.querySelector("main select").value="light";document.querySelector("main select").dispatchEvent(new Event("change",{bubbles:true}))')
   await until('document.documentElement.dataset.theme==="light"')
-  console.log('Packaged desktop passed path confirmation, scan, keyboard navigation, SQLite and JSON exports, duplicates, batch resume, history, benchmarks, archive saving and recovery, JPEG and gzip replacement, and settings.')
+  console.log('Packaged desktop passed path confirmation, scan, keyboard navigation, SQLite and JSON exports, duplicates, batch resume, vault file restore, history, benchmarks, archive saving and recovery, JPEG and gzip replacement, and settings.')
 }finally{
   ws?.close();if(app.exitCode===null)app.kill()
   await sleep(1200)

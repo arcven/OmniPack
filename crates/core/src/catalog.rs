@@ -73,7 +73,7 @@ pub fn category(p: &Path) -> &'static str {
         "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "html" | "css" => "Developer files",
         "json" | "jsonl" | "csv" | "tsv" | "xml" | "log" | "pdf" | "txt" | "md" | "xlsx"
         | "docx" | "pptx" => "Documents",
-        "tmp" | "part" | "crdownload" => "Temporary data",
+        "tmp" | "temp" | "part" | "crdownload" => "Temporary data",
         "exe" | "dll" | "msi" => "Applications",
         "pak" | "vpk" => "Games",
         "sys" | "reg" => "System data",
@@ -89,6 +89,7 @@ impl Scan {
     }
 }
 struct Walk<'a> {
+    saved: Option<crate::scan_state::State>,
     result: Scan,
     db: rusqlite::Connection,
     directories: HashSet<PathBuf>,
@@ -178,8 +179,10 @@ impl Walk<'_> {
                 .ok()
                 .and_then(|t| t.elapsed().ok())
                 .is_some_and(|d| d.as_secs() >= 30 * 86400);
-            let cleanup_review =
-                stale && p.extension().is_some_and(|s| s.eq_ignore_ascii_case("tmp"));
+            let cleanup_review = stale
+                && facts.links == 1
+                && facts.attributes & (0x1 | 0x2 | 0x200 | 0x4000) == 0
+                && omnipack_platform::temporary_kind(&p).is_some();
             let sparse_or_encrypted = facts.attributes & (0x200 | 0x4000) != 0;
             let eligible = paths::content_allowed(&p)
                 && facts.links == 1
@@ -212,7 +215,13 @@ impl Walk<'_> {
                     entry.path.as_os_str().len() * 2 + std::mem::size_of::<Entry>();
                 self.result.entries.push(entry);
             }
-            (self.progress)("Files indexed", self.result.files as u64);
+            let count = self.result.files as u64;
+            let estimate = if count % 64 == 0 {
+                self.saved.as_ref().and_then(|s| s.estimate(count))
+            } else {
+                None
+            };
+            (self.progress)(estimate.as_deref().unwrap_or("Files indexed"), count);
         }
         let parent = if depth == 0 {
             None
@@ -241,6 +250,24 @@ pub fn indexed_scan(
     progress: Progress<'_>,
     preview: usize,
 ) -> Result<Scan> {
+    walk(roots, stop, progress, preview, None)
+}
+pub fn resumable_scan(
+    roots: &[PathBuf],
+    stop: &AtomicBool,
+    progress: Progress<'_>,
+    checkpoint: &Path,
+    resume: bool,
+) -> Result<Scan> {
+    walk(roots, stop, progress, 0, Some((checkpoint, resume)))
+}
+fn walk(
+    roots: &[PathBuf],
+    stop: &AtomicBool,
+    progress: Progress<'_>,
+    preview: usize,
+    saved: Option<(&Path, bool)>,
+) -> Result<Scan> {
     ensure!(
         !roots.is_empty() && roots.len() <= 32,
         "Select between one and 32 local scopes"
@@ -253,6 +280,7 @@ pub fn indexed_scan(
     scopes.dedup();
     let (index, db) = crate::index::Index::create()?;
     let mut w = Walk {
+        saved: None,
         db,
         directories: HashSet::new(),
         preview_bytes: 0,
@@ -277,7 +305,20 @@ pub fn indexed_scan(
             index: None,
         },
     };
-    for scope in scopes {
+    if let Some((path, resume)) = saved {
+        w.saved = Some(crate::scan_state::State::open(
+            &w.db,
+            path,
+            resume,
+            &mut w.result,
+        )?);
+        for c in &w.result.coverage {
+            if c.state.ends_with("Complete") || c.state.contains("Partial") {
+                w.directories.insert(c.path.clone());
+            }
+        }
+    }
+    for scope in scopes.into_iter().skip(w.result.coverage.len()) {
         let start = Instant::now();
         let before = (
             w.result.files,
@@ -322,6 +363,14 @@ pub fn indexed_scan(
             repeated: w.result.skipped_links - before.5,
             seconds: start.elapsed().as_secs_f64(),
         });
+        if let Some(ref state_store) = w.saved {
+            if !state.contains("ancel") {
+                state_store.checkpoint(&w.db, &w.result)?;
+            }
+        }
+    }
+    if let Some(ref state) = w.saved {
+        state.finish(&w.db, &w.result)?;
     }
     crate::index::Index::finish(w.db, &w.result)?;
     w.result.index = Some(index);

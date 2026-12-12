@@ -226,3 +226,68 @@ mod unavailable {
 }
 #[cfg(not(windows))]
 pub use unavailable::*;
+
+/// Recognize unfinished browser transfers only in the user's Downloads tree.
+pub fn temporary_kind(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "tmp" | "temp" => Some("Temporary file"),
+        "crdownload" | "part"
+            if std::env::var_os("USERPROFILE").is_some_and(|p| {
+                path.starts_with(std::path::PathBuf::from(p).join("Downloads"))
+            }) =>
+        {
+            Some("Unfinished download")
+        }
+        _ => None,
+    }
+}
+
+#[derive(Default, Clone, Copy, Serialize)]
+pub struct WorkerUsage {
+    pub private_bytes: u64,
+    pub io_bytes: u64,
+    pub cpu_100ns: u64,
+}
+#[cfg(not(windows))]
+pub fn worker_usage() -> Option<WorkerUsage> {
+    None
+}
+#[cfg(windows)]
+pub fn worker_usage() -> Option<WorkerUsage> {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::{ProcessStatus::*, Threading::*},
+    };
+    let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
+    let mut io = IO_COUNTERS::default();
+    let [mut created, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+    let size = std::mem::size_of_val(&mem) as u32;
+    mem.cb = size;
+    // All structures are live, caller-owned output buffers for the current process/thread.
+    unsafe {
+        let process = GetCurrentProcess();
+        if K32GetProcessMemoryInfo(
+            process,
+            (&mut mem as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+            size,
+        ) == 0
+            || GetProcessIoCounters(process, &mut io) == 0
+            || GetThreadTimes(
+                GetCurrentThread(),
+                &mut created,
+                &mut ended,
+                &mut kernel,
+                &mut user,
+            ) == 0
+        {
+            return None;
+        }
+    }
+    let value = |f: FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
+    Some(WorkerUsage {
+        private_bytes: mem.PrivateUsage as u64,
+        io_bytes: io.ReadTransferCount.saturating_add(io.WriteTransferCount),
+        cpu_100ns: value(kernel) + value(user),
+    })
+}

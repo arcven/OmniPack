@@ -156,3 +156,67 @@ fn interrupted_batch_reloads_committed_files_without_creating_duplicates() {
         3
     );
 }
+
+#[test]
+fn restart_across_roots_keeps_finished_rows_and_rechecks_the_interrupted_root() {
+    let tmp = sandbox();
+    let roots = [tmp.path().join("one"), tmp.path().join("two")];
+    for root in &roots {
+        fs::create_dir(root).unwrap();
+        fs::write(root.join("first.txt"), "before").unwrap();
+    }
+    let db = tmp.path().join("scan-resume.sqlite3");
+    let stop = AtomicBool::new(false);
+    let first = catalog::resumable_scan(
+        &roots,
+        &stop,
+        &mut |s, n| {
+            if s == "Files indexed" && n == 2 {
+                stop.store(true, Ordering::Relaxed)
+            }
+        },
+        &db,
+        false,
+    )
+    .unwrap();
+    assert!(first.truncated);
+    drop(first);
+    stop.store(false, Ordering::Relaxed);
+    assert!(catalog::resumable_scan(&roots[..1], &stop, &mut |_, _| {}, &db, true).is_err());
+    fs::write(roots[1].join("extra.txt"), "after").unwrap();
+    let next = catalog::resumable_scan(&roots, &stop, &mut |_, _| {}, &db, true).unwrap();
+    assert_eq!(next.files, 3);
+    assert!(next.coverage[0].state.starts_with("Saved"));
+    assert_eq!(next.coverage[1].files, 2);
+    assert_eq!(next.index.unwrap().folders(None, 0).unwrap().logical, 17);
+    assert!(catalog::resumable_scan(&roots, &stop, &mut |_, _| {}, &db, true).is_err());
+}
+
+#[test]
+fn rejects_a_different_valid_archive_when_restoring_from_vault() {
+    let dir = sandbox();
+    let source = dir.path().join("model.txt");
+    let archive = dir.path().join("backup.omni");
+    let dest = dir.path().join("restored.txt");
+    let stop = AtomicBool::new(false);
+    fs::write(&source, "different file").unwrap();
+    omnipack_core::archive::pack(
+        dir.path(),
+        &source,
+        &archive,
+        omnipack_core::archive::Codec::Zstd,
+        None,
+        &stop,
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert!(omnipack_core::archive::recover_checked(
+        &archive,
+        Some(&dest),
+        Some(&"0".repeat(64)),
+        &stop,
+        &mut |_, _| {}
+    )
+    .is_err());
+    assert!(!dest.exists());
+}

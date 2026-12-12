@@ -54,7 +54,7 @@ def main():
     with zipfile.ZipFile(output, "x", zipfile.ZIP_DEFLATED, compresslevel=6, strict_timestamps=False) as bundle:
         for file in (args.cli_dir/"omnipack.exe", args.cli_dir/"omnirestore.exe", args.desktop_dir/"omnipack-desktop.exe"):
             bundle.write(file, file.name)
-        for doc in ("README.md","LICENSE","THIRD_PARTY_NOTICES.md","DEVELOPMENT_STATUS.md","CHANGELOG.md","docs/architecture.md","docs/windows.md","docs/build.md"):
+        for doc in ("README.md","LICENSE","THIRD_PARTY_NOTICES.md","DEVELOPMENT_STATUS.md","CHANGELOG.md","docs/acceptance.md","docs/architecture.md","docs/windows.md","docs/build.md"):
             bundle.write(ROOT/doc, doc)
         bundle.write(ROOT/"apps/website/public/THIRD-PARTY.txt", "licenses/browser.txt")
         add_notices(bundle)

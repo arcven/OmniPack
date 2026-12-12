@@ -104,7 +104,7 @@ type Action = {
   kind: string;
   approved?:string;
   roots?: string[];path?:string;
-  engine?: string;
+  engine?: string;install?:boolean;id?:number;index?:number;
   fingerprint?: string;
   offset?:number;resume?:boolean;profile?:string;mode?:string;consent?:boolean;
 };
@@ -153,6 +153,7 @@ function App() {
     [entry, setEntry] = useState<Entry>();
   const [cleanupReview,setCleanupReview]=useState<{review:{path:string},fingerprint:string}>();
   const [scannerConsent,setScannerConsent]=useState(false);
+  const [setupConsent,setSetupConsent]=useState(false);
   const [paused,setPaused]=useState(false),[profile,setProfile]=useState(stored("profile","balanced")),[resume,setResume]=useState(false);
   const [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
@@ -166,7 +167,7 @@ function App() {
   const [tele, setTele] = useState<Telemetry>(),
     [cpu, setCpu] = useState<number>(),
     [scanners, setScanners] = useState<
-      { engine: string; executable_present: boolean }[]
+      { engine: string; executable_present: boolean;managed:boolean;ready:boolean }[]
     >([]);
   const [theme, setTheme] = useState(stored("theme", "dark")),
     [density, setDensity] = useState(stored("density", "comfortable"));
@@ -311,6 +312,10 @@ function App() {
     } catch (e) {
       setError(String(e));
     } finally {
+      if(action.kind==="clam_update"){
+        setSetupConsent(false);
+        invoke<typeof scanners>("scanners").then(setScanners).catch(e=>setError(String(e)));
+      }
       setBusy("");
       setProgress(undefined);
     }
@@ -451,7 +456,7 @@ function App() {
     "Storage Analyzer":
       "Logical file sizes, disk allocation, and coverage from your latest scan.",
     "Smart Cleanup":
-      "Review .tmp files last modified at least 30 days ago. Recycling one file requires your approval and a verified recovery archive.",
+      "Review temporary files and unfinished downloads at least 30 days old. Recycling one file requires your approval and a verified recovery archive.",
     "Duplicate Files":
       "Compare SHA-256 fingerprints of eligible, equal-size files. Hard links count once.",
     "AI Models":
@@ -565,9 +570,11 @@ function App() {
                 true,
                 !chosen.length,
               )}
+              {button("Resume selected drives",{kind:"drives",roots:chosen,resume:true},false,!chosen.length)}
               {button("Choose a folder", { kind: "folder" })}
             </div>
             <p>
+              Resume reuses finished drives from the same selection for 24 hours. The interrupted drive starts over. A new drive scan replaces the saved checkpoint. Saved rows may be older than the current files.
               Protected directories, reparse points, and cloud placeholders are
               excluded. The full catalog is stored on disk and shown in pages.
             </p>
@@ -617,7 +624,7 @@ function App() {
             {table}
           </>
         )}
-        {page==="AI Models" && button("Inspect model structure",{kind:"inspect_model"})}
+        {page==="AI Models" && <div className="actions">{button("Inspect model structure",{kind:"inspect_model"})}{button("Archive validated weights",{kind:"pack_model"})}</div>}
         {["AI Models", "Smart Cleanup"].includes(page) && table}
         {page==="Smart Cleanup" && entry && button("Review recycling this file",{kind:"cleanup_review",path:entry.path})}
         {page==="Smart Cleanup" && cleanupReview && entry?.path===cleanupReview.review.path && <section><h2>Approve recycling one file</h2><code>{cleanupReview.review.path}</code><p>OmniPack will first save a verified recovery archive. The original goes to the Windows Recycle Bin, which still uses disk space.</p>{button("Approve and choose recovery archive",{kind:"cleanup_apply",fingerprint:cleanupReview.fingerprint})}</section>}
@@ -682,7 +689,7 @@ function App() {
                     </p>
                   ))}
                 </details>
-                <label>Worker profile <select value={profile} onChange={e=>{setProfile(e.target.value);pref("profile",e.target.value)}}><option value="quiet">Quiet · 8 MiB/s · 35% active time · 32 KiB buffer</option><option value="balanced">Balanced · 64 MiB/s · 75% active time · 64 KiB buffer</option><option value="maximum">Maximum · unrestricted rate · 128 KiB buffer</option></select></label>
+                <p>One file at a time. Quiet and Balanced check process memory and pace transfers at checkpoints. A memory overrun stops the file before publication.</p><label>Worker profile <select value={profile} onChange={e=>{setProfile(e.target.value);pref("profile",e.target.value)}}><option value="quiet">Quiet · 8 MiB/s · 35% active time · 384 MiB limit</option><option value="balanced">Balanced · 64 MiB/s · 75% active time · 768 MiB limit</option><option value="maximum">Maximum · unrestricted rate · 128 KiB buffer</option></select></label>
                 <label><input type="checkbox" checked={resume} onChange={e=>{setResume(e.target.checked);setApprove(false)}}/> Resume this exact batch in its original destination</label>
                 {button("Save full plan for review", {kind: "export_plan"})}
                 <label className="approval">
@@ -740,30 +747,22 @@ function App() {
         {reportKind==="vault" && reportPage===page && report!=null && <div className="actions">{button("Previous 50 operations",{kind:"vault",offset:Math.max(0,Number((report as {offset:number}).offset)-50)},false,(report as {offset:number}).offset===0)}{button("Next 50 operations",{kind:"vault",offset:(report as {offset:number}).offset+50},false,(report as {offset:number}).offset+50>=(report as {total:number}).total)}</div>}
         {page === "Operation History" &&
           button("Open batch journal", { kind: "history" }, true)}
-        {page === "Security" &&
-          scanners.map((v) => (
-            <section className="line" key={v.engine}>
-              <div>
-                <b>
-                  {v.engine === "defender" ? "Microsoft Defender" : "ClamAV"}
-                </b>
-                <p>
-                  {v.executable_present
-                    ? "Scanner available for a folder scan"
-                    : "Scanner unavailable at supported path"}
-                </p>
-              </div>
-              {button(
-                "Scan folder",
-                { kind: "security_scan", engine: v.engine },
-                false,
-                !v.executable_present,
-              )}
-            </section>
-          ))}
+        {page==="Security" && scanners.map(v=><section key={v.engine}>
+          <h2>{v.engine==="defender"?"Microsoft Defender":"ClamAV"}</h2>
+          <p>{v.ready ? (v.managed?"Local engine and definitions installed":"System scanner detected") : v.executable_present ? "Download definitions before scanning." : "Scanner unavailable"}</p>
+          <div className="actions">
+            {button("Scan file",{kind:"security_file",engine:v.engine},false,!v.ready)}
+            {button("Scan folder",{kind:"security_scan",engine:v.engine},false,!v.ready)}
+            {v.managed && button("Update ClamAV definitions",{kind:"clam_update",install:false})}
+          </div>
+          {v.engine==="clamav" && !v.executable_present && <>
+            <label><input type="checkbox" checked={setupConsent} onChange={e=>setSetupConsent(e.target.checked)}/> Download ClamAV 1.5.5 x64 and official definitions to my local app data. Allow 1 GB of free space.</label>
+            {button("Set up ClamAV",{kind:"clam_update",install:true},false,!setupConsent)}
+          </>}
+        </section>)}
         {page==="Security" && <section><h2>System scans and protection history</h2><p>Defender uses this PC’s existing security policy. A quick or full scan may quarantine or remediate files.</p>
         <label><input type="checkbox" checked={scannerConsent} onChange={e=>setScannerConsent(e.target.checked)}/> Approve the next system scan under the existing policy</label>
-        <div className="actions">{["quick","full"].map(mode=><span key={mode}>{button("Start "+mode+" scan",{kind:"defender_scan",consent:scannerConsent,mode},false,!scannerConsent)}</span>)}</div>
+        <div className="actions">{["quick","full"].map(mode=><span key={mode}>{button("Start "+mode+" scan",{kind:"defender_scan",consent:scannerConsent,mode},false,!scannerConsent || !scanners.some(v=>v.engine==="defender" && v.ready))}</span>)}</div>
         {button("Read detection and remediation history",{kind:"defender_history"})}
         {button("Open Windows Security",{kind:"security_review"})}
         {button("Check ClamAV version and signatures",{kind:"clam_diagnostics"})}</section>}
@@ -806,7 +805,7 @@ function App() {
         {reportPage === page &&
           report != null &&
           !busy && (
-            <><OperationResult kind={reportKind} value={report} open={openFolder}/>
+            <><OperationResult kind={reportKind} value={report} open={openFolder} vault={(id,offset,index)=>work(index===undefined?{kind:"vault_files",id,offset}:{kind:"vault_restore",id,index})}/>
               {reportKind!=="native_review" && button("Export report as JSON", { kind: "export" })}</>
           )}
         {busy && (
@@ -814,10 +813,10 @@ function App() {
             <Activity size={16} />
             <span>
               {progress
-                ? progress.stage + " · " + progress.count.toLocaleString() + (progress.stage.startsWith("Batch ")?"":" · "+progress.elapsed.toFixed(1)+" s elapsed")
+                ? progress.stage.endsWith("seconds") ? progress.stage + " · "+progress.count.toLocaleString() : progress.stage + " · " + progress.count.toLocaleString() + (progress.stage.startsWith("Batch ")?"":" · "+progress.elapsed.toFixed(1)+" s elapsed")
                 : "Operation in progress"}{" "}
             </span>
-            {!["defender_scan","defender_history","security_review","clam_diagnostics","security_scan", "export","export_plan","defender_status","native_apply","native_review"].includes(busy) && (
+            {!["security_file","clam_update","defender_scan","defender_history","security_review","clam_diagnostics","security_scan", "export","export_plan","defender_status","native_apply","native_review"].includes(busy) && (
               <><button onClick={async()=>{try{await invoke("set_paused",{paused:!paused});setPaused(!paused)}catch(e){setError(String(e))}}}>{paused?"Resume":"Pause at checkpoint"}</button>
               <button onClick={() => invoke("cancel")}>Cancel</button></>
             )}

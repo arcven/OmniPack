@@ -22,6 +22,7 @@ pub enum Codec {
     Lz4 = 1,
     Zstd = 2,
     Xz = 3,
+    Weights = 4,
 }
 pub const CODECS: [Codec; 4] = [Codec::Store, Codec::Lz4, Codec::Zstd, Codec::Xz];
 
@@ -69,6 +70,59 @@ pub(crate) fn transfer(
     Ok((bytes, sha.finalize().into()))
 }
 
+// Four byte lanes group equal-significance bytes of common weight formats.
+// The final block can have any length. Hashing always covers the original order.
+fn weight_blocks(
+    mut input: impl Read,
+    mut output: impl Write,
+    size: u64,
+    decode: bool,
+    stop: &AtomicBool,
+    progress: Progress<'_>,
+) -> Result<(u64, [u8; 32])> {
+    let mut plain = vec![0u8; 65536];
+    let mut lanes = vec![0u8; 65536];
+    let mut hash = Sha256::new();
+    let mut n = 0;
+    while n < size {
+        checkpoint(stop)?;
+        let len = (size - n).min(65536) as usize;
+        if decode {
+            input.read_exact(&mut lanes[..len])?
+        } else {
+            input.read_exact(&mut plain[..len])?
+        }
+        let mut j = 0;
+        for lane in 0..4 {
+            for i in (lane..len).step_by(4) {
+                if decode {
+                    plain[i] = lanes[j]
+                } else {
+                    lanes[j] = plain[i]
+                }
+                j += 1;
+            }
+        }
+        hash.update(&plain[..len]);
+        output.write_all(if decode { &plain[..len] } else { &lanes[..len] })?;
+        n += len as u64;
+        crate::control::account(len as u64);
+        progress(
+            if decode {
+                "Verifying model bytes"
+            } else {
+                "Separating weight bytes"
+            },
+            n,
+        );
+    }
+    ensure!(
+        input.read(&mut [0u8])? == 0,
+        "Model size differs from header"
+    );
+    Ok((n, hash.finalize().into()))
+}
+
 pub(crate) fn encode<R: Read, W: Write>(
     codec: Codec,
     input: &mut R,
@@ -86,6 +140,12 @@ pub(crate) fn encode<R: Read, W: Write>(
         }};
     }
     Ok(match codec {
+        Codec::Weights => {
+            let mut enc = zstd::stream::write::Encoder::new(out, 3)?;
+            let result = weight_blocks(input, &mut enc, limit, false, stop, progress)?;
+            enc.finish()?;
+            result
+        }
         Codec::Store => transfer(input, out, limit, stop, "Copying", progress)?,
         Codec::Lz4 => run!(lz4_flex::frame::FrameEncoder::new(out)),
         Codec::Zstd => run!(zstd::stream::write::Encoder::new(out, 3)?),
@@ -102,6 +162,11 @@ pub(crate) fn decode<R: Read, W: Write>(
     progress: Progress<'_>,
 ) -> Result<(u64, [u8; 32])> {
     let mut reader: Box<dyn Read + '_> = match codec {
+        Codec::Weights => {
+            let mut d = zstd::stream::read::Decoder::new(input)?;
+            d.window_log_max(23)?;
+            return weight_blocks(d, out, limit, true, stop, progress);
+        }
         Codec::Store => Box::new(input),
         Codec::Lz4 => Box::new(lz4_flex::frame::FrameDecoder::new(input)),
         Codec::Zstd => {
@@ -155,6 +220,9 @@ pub fn pack(
     );
     let (dir, dest) = paths::new_output(dest)?;
     let mut src = omnipack_platform::open_read(root, source)?;
+    if codec == Codec::Weights {
+        crate::models::inspect(source)?;
+    }
     let size = src.metadata()?.len();
     // Output size depends on the codec. Highly compressible inputs can be much
     // larger than the available scratch space. Failed writes discard the temp file.
@@ -242,7 +310,11 @@ fn unpack_stream(
         &h[..8] == MAGIC && h[9..16] == [0; 7],
         "Invalid archive magic, version or flags"
     );
-    let codec = *CODECS.get(h[8] as usize).context("Unsupported codec")?;
+    let codec = if h[8] == 4 {
+        Codec::Weights
+    } else {
+        *CODECS.get(h[8] as usize).context("Unsupported codec")?
+    };
     let size = u64::from_le_bytes(h[16..24].try_into()?);
     let packed = u64::from_le_bytes(h[24..32].try_into()?);
     ensure!(
@@ -292,6 +364,15 @@ pub fn recover(
     stop: &AtomicBool,
     progress: Progress<'_>,
 ) -> Result<Proof> {
+    recover_checked(source, dest, None, stop, progress)
+}
+pub fn recover_checked(
+    source: &Path,
+    dest: Option<&Path>,
+    expected: Option<&str>,
+    stop: &AtomicBool,
+    progress: Progress<'_>,
+) -> Result<Proof> {
     let source = paths::absolute(source)?;
     let mut src =
         omnipack_platform::open_read(source.parent().context("Choose an archive")?, &source)?;
@@ -302,6 +383,10 @@ pub fn recover(
         let (dir, dest) = paths::new_output(dest)?;
         let mut tmp = NamedTempFile::new_in(&dir.path)?;
         let proof = unpack_stream(&mut src, tmp.as_file_mut(), Some(&dir.path), stop, progress)?;
+        ensure!(
+            expected.is_none_or(|v| v == proof.restored_sha256),
+            "Archive differs from the recovery vault record"
+        );
         tmp.as_file().sync_all()?;
         checkpoint(stop)?;
         tmp.persist_noclobber(dest)?;

@@ -2,7 +2,7 @@
 
 Windows 11 x64, 12 December 2026. This is an unsigned engineering preview. **Pass** applies to the tested scope in each row. **Partial** means a material limitation or untested path remains. **Unavailable** means the required dependency was absent. See the [repeatable checks](docs/acceptance.md) and [recorded measurements](benchmarks/results/windows-reference/acceptance-030.json). Public links still serve 0.2.1.
 
-**29 passed, 9 partial, 1 unavailable.**
+**35 passed, 4 partial, 0 unavailable.**
 
 | ID | Capability | Status | Observed evidence and limits |
 |---|---|---|---|
@@ -12,29 +12,29 @@ Windows 11 x64, 12 December 2026. This is an unsigned engineering preview. **Pas
 | 04 | Actual allocation | Pass | The two-root fixture had 8,000 logical and 8,192 allocated bytes. A repeated hard link counted once. NTFS transition measurements appear below. |
 | 05 | Compression opportunities | Pass | Sampled sizes and codec cost selected two files in the desktop batch. Verified archive copies reclaimed zero bytes. |
 | 06 | CPU, RAM and disk | Pass | Real counter samples returned CPU utilization, positive available memory and physical read and write rates. One observation was 14,757,663 B/s read and 0 B/s written. Missing rates remain unknown. |
-| 07 | Estimated completion time | Partial | Profile-aware predictions and an eight-file rolling range are available for batches. Startup and filesystem delays are underestimated. Unseen directories have no reliable remaining count. |
+| 07 | Estimated completion time | Pass | Engine and process wall forecasts use observed startup and per-file overhead, profile pacing and the last eight files. Two follow-up runs are below. Repeated drive selections use past counts and recent rates. A first scan has no count-based prediction. |
 | 08 | Automatic codec selection | Pass | LZ4 and Zstandard samples underwent decode checks. Both were selected in baseline fixtures. Choices depend on timing and input. |
 | 09 | Transparent NTFS | Pass | Experimental single-file test measured 2,097,152 to 131,072 to 2,097,152 allocated bytes with matching SHA-256. Stale and linked inputs failed. A forced verification error after the actual driver change restored identity, hash and original attribute. |
 | 10 | WOF compression | Pass | LZX file provider and readback succeeded on a new eligible text copy. Staged allocation fell from 3,211,264 to 12,288 bytes for 2,040,000 logical bytes. The source remained, so zero bytes were reclaimed. No OS compression changes. |
 | 11 | Compression codecs | Pass | Store, LZ4, Zstandard and XZ/LZMA2 recovered identical bytes. XZ and store are explicit choices. |
 | 12 | Exact photo adapter | Pass | Optional libjxl tools converted a 5,496-byte JPEG to 811 bytes. A separate decoder reconstructed identical JPEG bytes and Pillow read matching EXIF. FFmpeg confirmed PNG pixel equality. Same-extension JPEG re-encoding is lossy. |
 | 13 | Video and audio | Pass | Container and track checks ran on MP4, MOV and WebM fixtures. Optional FLAC compressed 81,964 WAV bytes to 19,382. Full WAV reconstruction and independently decoded PCM matched. Video re-encoding can lose quality and metadata. |
-| 14 | AI models | Partial | Safetensors and little-endian GGUF v3 each passed header and tensor checks. Two truncations failed. Independent float reads matched after exact archive recovery. The parser limits headers to 8 MiB and counts to 65,536, with selected tensor types. No ZipNN adapter or pickle loading. |
+| 14 | AI models | Pass | Safetensors and little-endian GGUF v3 passed byte-identical standalone recovery using the new weight codec. Truncated files failed. A 32,771-element F32 test reduced 131,164 bytes to 2,863 and the recovered numeric data matched. Limits include selected tensor types, 8 MiB headers and 65,536 entries. No pickle execution. |
 | 15 | Independent recovery | Pass | The standalone recovery executable restored original bytes to fresh paths. It shares the format library with the CLI. External comparisons checked the result. |
 | 16 | SHA-256 integrity | Pass | Corrupt archives, wrong fingerprints and changed sources were rejected. Existing outputs were kept. Verification covers primary file content. |
 | 17 | Microsoft Defender | Pass | Health lookup and a disposable benign folder scan worked. Vendor exit code 0 was preserved. Users should check Windows Security for actual protection history. |
-| 18 | ClamAV | Unavailable | The supported local scanner path was absent. Diagnostics returned unavailable. Use the opt-in benign fixture test on a host with engine and signatures. |
-| 19 | Full antivirus scan | Partial | Quick and full controls require separate remediation consent. Refusal was tested. Live system scans were withheld on the personal host. Elapsed time is available during execution. |
-| 20 | Quarantine review | Partial | Defender history returned vendor records. The desktop provides a Windows Security link. End-to-end quarantine and remediation remain untested and vendor-managed. |
+| 18 | ClamAV | Pass | ClamAV 1.5.5, daily database 28208, reported 3,628,211 signatures. A benign file and folder returned 0 with the official databases. The engine separately returned 1 for an isolated hash of harmless text. This was a test signature. The managed definition update succeeded. |
+| 19 | Full antivirus scan | Partial | Defender quick and full controls use separate consent and report elapsed time and vendor codes. Both rejected requests without consent. Live system scans can remediate personal files and were kept out of the local test. |
+| 20 | Quarantine review | Partial | Defender history returned detection and remediation fields. Windows Security remains the sole quarantine manager. Live quarantine or restore of a flagged file has not been exercised. |
 | 21 | Exact duplicates | Pass | Two identical fixture notes yielded one SHA-256 group. Hard links were counted once and duplicate candidates reserved for review. |
-| 22 | Temporary files | Partial | The supported review covers individual .tmp files at least 30 days old. App-specific caches and bulk removals are excluded. |
+| 22 | Temporary files | Pass | Reviewed aged .tmp and .temp fixtures. Fresh files and unrelated suffixes were excluded. Unfinished .part and .crdownload files require the local Downloads tree. Review remains per file with a 30-day minimum and a verified backup. |
 | 23 | Permission-based cleanup | Pass | A wrong approval preserved the file. One eligible disposable item went to the Recycle Bin after verified backup. Both shell restoration and independent archive recovery matched. Zero bytes were claimed. |
 | 24 | Protected files | Pass | Credential and system exclusions, ambiguous paths, junctions, Unicode filenames and locks were exercised. Offline or recall-marked files are excluded. No live cloud sync provider was tested. |
 | 25 | Approved batch | Pass | The desktop blocked execution before approval. Two approved copies verified with no failures. Reloading the plan required fresh approval and reused both files. Archive, cleanup and in-place actions require separate decisions. |
 | 26 | Progress | Pass | Scan counts, stage updates, elapsed time and measured batch progress were observed. Unknown work has no synthetic percentage. |
-| 27 | Pause, resume and cancel | Partial | Pause and cancellation during encoding and verification passed. A torn journal resumed, reusing one of three files. A new CLI process reused verified copies and rejected corruption. Scan restart and power loss remain open. |
-| 28 | Resource profiles | Partial | Quiet paces 8 MiB/s at 35% worker activity, Balanced 64 MiB/s at 75%, Maximum has no rate cap. Buffers are 32, 64 and 128 KiB. All use one worker. Logical transfer pacing and buffers do not cap process-wide memory, CPU or physical I/O. |
-| 29 | Recovery vault | Partial | The desktop reopened recorded batch locations. File journals carry paths, hashes, errors and results. Some reversal actions need manual review or a separate decoder. Interrupted operations may remain marked started. |
+| 27 | Pause, resume and cancel | Pass | Checkpoint cancellation during encoding, verification and a pause passed. A forced CLI termination during file two left one verified copy. A new process reused it and verified all three while preserving originals. Multi-root restart retained the completed root, rejected a different selection and refreshed the interrupted root. Real power loss was not simulated. |
+| 28 | Resource profiles | Partial | One worker per batch. Quiet and Balanced use 8 and 64 MiB/s, 35% and 75% activity and 384 and 768 MiB private memory checks. Maximum has no rate cap. Windows CPU, process I/O and private bytes were measured. Over-budget rejection was tested. Cooperative checkpoints allow short overshoots and do not enforce kernel-wide quotas. |
+| 29 | Recovery vault | Pass | The vault resolves original names and numbered batch archives from the approved plan. It offers a fresh destination per file, checking the stored SHA-256 before commit. A valid but substituted archive failed with no output. NTFS reversal still requires a new review, and optional external media formats use their own decoders. |
 | 30 | Operation history | Pass | SQLite persisted across connections. The desktop displayed durable batch history and a local vault. Vault pages contain 50 operations. Journal review shows the last 50 events. CLI and browser jobs have separate scope. |
 | 31 | Reports | Pass | A separate reader checked the JSON batch count and destination. Python SQLite verified the version 2 snapshot, five rows and matching allocation totals. Reports contain private paths. |
 | 32 | Benchmark laboratory | Pass | The Windows app measured four codec rows on a selected file. Timing and ratios depend on hardware and content. |
@@ -56,9 +56,22 @@ Seconds from one invocation per synthetic workload. Each input uses repeating se
 | Mixed, Balanced | 1,565,536 | 0.0321 | 0.0935 | 0.2295 | 0.2885 | +0.1950 |
 | Longer, Quiet | 16,777,216 | 0.2309 | 8.0185 | 8.6842 | 8.7480 | +0.7295 |
 
+## Follow-up checks
+
+We used the short baseline trials to set an initial allowance of 50 ms per file and 65 ms for launching the CLI. The earlier table is the baseline. These two additional trials used the revised forecast. [Run A](benchmarks/results/windows-reference/security-qa-030.json) overlapped compilation and [run B](benchmarks/results/windows-reference/antivirus-qa-030.json) includes scanner evidence. Numbers are seconds. Wall error is observed time minus predicted wall time.
+
+| Run | Load | Engine estimate | Engine | Wall estimate | Wall | Wall error |
+|---|---|---:|---:|---:|---:|---:|
+| A | tiny | 0.1049 | 0.2742 | 0.1699 | 0.4016 | +0.2317 |
+| A | mixed | 0.2435 | 0.5311 | 0.3085 | 0.6402 | +0.3316 |
+| A | longer | 8.1685 | 9.0301 | 8.2335 | 9.1571 | +0.9236 |
+| B | tiny | 0.1041 | 0.1115 | 0.1691 | 0.1748 | +0.0057 |
+| B | mixed | 0.2435 | 0.2723 | 0.3085 | 0.3432 | +0.0347 |
+| B | longer | 8.1685 | 8.3802 | 8.2335 | 8.4441 | +0.2106 |
+
 ## Failures and release gates
 
 - The first cleanup run moved the fixture but reported failure on a successful alternate Windows Shell result. The fixture was recovered. The adapter now checks the moved handle's actual Recycle Bin location. Both recovery routes passed the rerun.
 - A missing Pillow test dependency initially blocked EXIF inspection. The rerun with Pillow verified the metadata. Exact JPEG and FLAC tools are separate, hash-checked dependencies.
 - Scan storage depends on temporary disk capacity. Directory depth is limited to 96. A single archive plan has its own 50,000-candidate and approximate 16 MiB review budgets. Large duplicate reviews can require narrower scope. Repeat full-volume coverage under memory pressure and real disk exhaustion. Low-space preflight was tested separately.
-- No disposable VM was available. Complete the [VM, scanner and installer tests](docs/acceptance.md), record remaining limitations and review the unsigned packages before public distribution. No security policy was changed.
+- No disposable VM was available. GitHub declined workflow creation with HTTP 403. Testing remained local. Complete the [VM, scanner and installer tests](docs/acceptance.md), record remaining limitations and review the unsigned packages before public distribution. No security policy was changed.

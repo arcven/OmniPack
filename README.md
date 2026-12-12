@@ -34,6 +34,14 @@ Extract the portable distribution to a folder. Launch `omnipack-desktop.exe` for
 
 Archiving makes another copy. Both copies occupy storage. Only a measured change in filesystem allocation can establish reclaimed capacity. Actual time and output size can differ from sample estimates.
 
+## Antivirus checks on Windows
+
+Choose **Security**, then **Scan file** or **Scan folder** under Microsoft Defender or ClamAV. Authorize only the item you intend to check. Watch the elapsed time and review the vendor result code. Defender may use cloud protection under existing policy. For a quick or full system scan, read the policy warning and confirm the next scan. Windows Security manages detections, quarantine and remediation. Review protection history even after a successful scan.
+
+**Set up ClamAV** downloads the [ClamAV 1.5.5 Windows x64 package](https://github.com/Cisco-Talos/clamav/releases/tag/clamav-1.5.5) to your local app data and checks its SHA-256 before extraction. The optional scanner remains separate from the release ZIP. Use **Update ClamAV definitions** regularly. This add-on runs on demand and installs no service. ClamAV file and folder checks use official databases and leave files in place. A missing or expired definition set, unreadable input or scanner limit can reduce coverage. No scan proves a file is safe.
+
+**AI Models** offers **Archive validated weights** for supported GGUF and Safetensors files. This uses a reversible byte shuffle with Zstandard. Restore these archives with OmniPack 0.3.0 or newer. Avoid opening models you do not trust.
+
 ## CLI quick start
 
 Run these commands in PowerShell from the extracted distribution. Replace the example paths with your own.
@@ -56,9 +64,9 @@ The local experimental build also offers per-file NTFS compression under **Compr
 
 ## Coverage and limits
 
-A scan accepts up to 32 roots and traverses up to 96 levels. It indexes beyond 50,000 files on disk. Review each root for incomplete coverage, access errors or cancellation. The CLI returns a page of up to 1,000 entries by default. Use a snapshot for the full catalog. Repeating a scan with different offsets reads the filesystem again. Archive planning separately limits candidate count and memory use. Narrow the scope when a plan is marked partial. The scanner excludes system and credential locations, reparse points and offline placeholders.
+A scan accepts up to 32 roots and traverses up to 96 levels. It indexes beyond 50,000 files on disk. Review each root for incomplete coverage, access errors or cancellation. The CLI returns a page of up to 1,000 entries by default. Use a snapshot for the full catalog. Repeating a scan with different offsets reads the filesystem again. Archive planning separately limits candidate count and memory use. Narrow the scope when a plan is marked partial. **Resume selected drives** reuses completed drive results for the identical selection within 24 hours. A new drive scan replaces this checkpoint. The scanner excludes system and credential locations, reparse points and offline placeholders.
 
-Use **Operation History** for the local vault and individual batch journals. To resume a batch within 24 hours, load its saved `approved-plan.json` in **Optimization Plans**, confirm the original scope again and select the same parent destination. The program checks existing outputs before reusing them. Smart Cleanup requires a verified archive and separate approval for each eligible old temporary file. The Recycle Bin continues to use disk space.
+Use **Operation History** for the local vault and individual batch journals. To resume a batch within 24 hours, load its saved `approved-plan.json` in **Optimization Plans**, confirm the original scope again and select the same parent destination. The program checks existing outputs before reusing them. In the vault, choose **Review files to restore** and **Verify and restore a copy**. Smart Cleanup requires a verified archive and separate approval for each eligible temporary file or unfinished download at least 30 days old. The Recycle Bin continues to use disk space.
 
 The draft offers optional exact JPEG and WAV archiving with [separately installed tools](docs/acceptance.md). Transparent NTFS changes remain experimental. WOF is available for a new copy of eligible data. The source stays intact. Windows Security owns antivirus actions. A quick or full Defender scan requires confirmation of the existing remediation policy.
 
