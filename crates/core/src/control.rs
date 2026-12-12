@@ -38,6 +38,7 @@ struct Budget {
     profile: Profile,
     paused: Arc<AtomicBool>,
     since: Instant,
+    admitted_until: Instant,
     bytes: u64,
     usage: Option<omnipack_platform::WorkerUsage>,
 }
@@ -54,6 +55,7 @@ pub fn run<T>(profile: Profile, paused: Arc<AtomicBool>, f: impl FnOnce() -> T) 
             profile,
             paused,
             since: Instant::now(),
+            admitted_until: Instant::now(),
             bytes: 0,
             usage: omnipack_platform::worker_usage(),
         }))
@@ -69,6 +71,34 @@ pub fn block() -> usize {
             .as_ref()
             .map_or(128 * 1024, |b| b.profile.limits().0)
     })
+}
+/// Admit one bounded logical block before forwarding it. Unused idle time
+/// cannot build up transfer credits. OS metadata and other processes are separate.
+pub fn admit(bytes: u64, stop: &AtomicBool) -> anyhow::Result<()> {
+    let due = BUDGET.with(|slot| {
+        let mut budget = slot.borrow_mut();
+        let b = budget.as_mut()?;
+        let (_, rate, _) = b.profile.limits();
+        if rate == 0 {
+            return None;
+        }
+        let duration = Duration::from_secs_f64(bytes as f64 / rate as f64);
+        let now = Instant::now();
+        // Permit at most one block of scheduler jitter, never idle accumulation.
+        if now.saturating_duration_since(b.admitted_until) > duration {
+            b.admitted_until = now;
+        }
+        b.admitted_until += duration;
+        Some(b.admitted_until)
+    });
+    if let Some(due) = due {
+        while let Some(left) = due.checked_duration_since(Instant::now()) {
+            anyhow::ensure!(!stop.load(Ordering::Acquire), "Operation cancelled");
+            thread::sleep(left.min(Duration::from_millis(15)));
+        }
+    }
+    anyhow::ensure!(!stop.load(Ordering::Acquire), "Operation cancelled");
+    Ok(())
 }
 pub fn account(bytes: u64) {
     BUDGET.with(|b| {
@@ -101,7 +131,11 @@ pub fn wait(stop: &AtomicBool) {
         if active < 0.04 && io < 0.04 {
             return;
         }
-        let mut delay = (active / duty).max(io);
+        let mut delay = if b.usage.is_some() {
+            io
+        } else {
+            (active / duty).max(io)
+        };
         let current = omnipack_platform::worker_usage();
         if let (Some(prev), Some(now)) = (b.usage, current) {
             let cpu = now.cpu_100ns.saturating_sub(prev.cpu_100ns) as f64 / 10_000_000.;

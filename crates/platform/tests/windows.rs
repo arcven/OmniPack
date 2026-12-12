@@ -126,3 +126,52 @@ fn ntfs_round_trip_and_exclusions() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn kernel_bounds_an_isolated_worker() {
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+    };
+    const CHILD: &str = "OMNIPACK_QA_MEMORY_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut start = [0u8];
+        std::io::stdin().read_exact(&mut start).unwrap();
+        assert_eq!(start, [1]);
+        // The child has already joined a job capped at 64 MiB of commit.
+        // No pages are touched. Even a failing test releases the allocation.
+        extern "system" {
+            fn VirtualAlloc(
+                address: *mut std::ffi::c_void,
+                size: usize,
+                allocation: u32,
+                protection: u32,
+            ) -> *mut std::ffi::c_void;
+            fn VirtualFree(address: *mut std::ffi::c_void, size: usize, kind: u32) -> i32;
+        }
+        let memory = unsafe { VirtualAlloc(std::ptr::null_mut(), 96 << 20, 0x3000, 4) };
+        if !memory.is_null() {
+            unsafe {
+                VirtualFree(memory, 0, 0x8000);
+            }
+            panic!("Kernel admitted a commit above the process limit");
+        }
+        println!("Windows denied the over-budget commit");
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "kernel_bounds_an_isolated_worker", "--nocapture"])
+        .env(CHILD, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _job = omnipack_platform::bound_worker(&child, 64 << 20, 3500).unwrap();
+    child.stdin.take().unwrap().write_all(&[1]).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("Windows denied the over-budget commit")
+    );
+}

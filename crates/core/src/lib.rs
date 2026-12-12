@@ -30,3 +30,5 @@ pub fn pretty_json(value: &impl serde::Serialize) -> Result<String> {
 }
 
 mod scan_state;
+
+pub mod worker;

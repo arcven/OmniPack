@@ -65,3 +65,15 @@ For a CLI batch use the fingerprint printed during review and the same authorize
 ```
 
 Use an isolated Windows VM snapshot for each installation scenario. Record the VM edition, x64 runtime and installer version. Check the behavior with WebView2 missing and present, launch the portable ZIP, install into a clean profile, then separately upgrade a confirmed 0.1.0 install. Exercise scan, archive, restore, a restart and uninstall. Verify fixture hashes, user data retention and absence of stale shortcuts. Restore the snapshot between scenarios. Repeat whole-drive coverage with several disposable volumes, constrained memory and a nearly full target. Do not publish the draft until the [open gates](../DEVELOPMENT_STATUS.md) have been reviewed.
+
+## Local fixture verification
+
+From the repository root with the same environment, run the following checks after a release build. The payload check requires 7-Zip and a locally verified 0.1.0 installer. Set $previousInstaller to its complete path.
+
+```powershell
+node apps/desktop/tests/local-security.mjs
+cargo test --locked --workspace --features experimental-ntfs kernel_bounds_an_isolated_worker
+node apps/desktop/tests/payload-upgrade.mjs $previousInstaller "$stage\OmniPack_0.3.0_x64-setup.exe"
+```
+
+The local security test renders fixed Defender responses in an isolated React component. The native suite checks the approved scan arguments, refusal, completion timestamps and ambiguous results. These tests perform no system scan and take no quarantine actions. The payload check runs the extracted desktop executable in separate disposable WebView2 profiles. It does not execute the NSIS installer, touch installed applications or establish that setup and uninstall work. Keep the disposable VM tests as a separate gate.

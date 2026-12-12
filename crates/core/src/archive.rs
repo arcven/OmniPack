@@ -62,6 +62,7 @@ pub(crate) fn transfer(
         }
         bytes = bytes.checked_add(n as u64).context("Byte count overflow")?;
         ensure!(bytes <= limit, "Size exceeds verified bounds");
+        crate::control::admit(n as u64, stop)?;
         writer.write_all(&buf[..n])?;
         sha.update(&buf[..n]);
         crate::control::account(n as u64);
@@ -103,6 +104,7 @@ fn weight_blocks(
                 j += 1;
             }
         }
+        crate::control::admit(len as u64, stop)?;
         hash.update(&plain[..len]);
         output.write_all(if decode { &plain[..len] } else { &lanes[..len] })?;
         n += len as u64;

@@ -2,6 +2,9 @@
 
 ## 0.3.0 draft
 
+- Enforced Windows CPU and memory limits in isolated archive workers, with native readback before processing the plan.
+- Added readable Defender quarantine results, failure details and a separate check for a new scan completion timestamp.
+
 - Added managed ClamAV setup, pinned component verification, FreshClam updates, single-file scans and scanner history.
 - Added direct vault recovery against recorded hashes, multi-drive restart checkpoints, measured worker counters and memory guards.
 - Added a reversible weight codec for validated models and extended temporary-file review to incomplete downloads.

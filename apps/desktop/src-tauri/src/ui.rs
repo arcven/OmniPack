@@ -275,19 +275,17 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
                 check_scope(root)?;
             }
             let out = confirmed(s, FolderUse::Apply, &approved)?;
-            json!(omnipack_core::control::run(
+            omnipack_core::worker::apply(
+                &p,
+                &fingerprint,
+                &p.roots,
+                &out,
+                resume,
                 profile,
-                s.pause.clone(),
-                || jobs::execute_reviewed(
-                    &p,
-                    &fingerprint,
-                    &p.roots,
-                    &out,
-                    cancel,
-                    &mut tick,
-                    resume
-                )
-            )?)
+                cancel,
+                &s.pause,
+                &mut tick,
+            )?
         }
         Action::Pack | Action::PackModel => {
             let model = matches!(action, Action::PackModel);
@@ -537,10 +535,14 @@ fn perform(app: &tauri::AppHandle, s: &Session, action: Action) -> Result<Value>
         }
         Action::DefenderScan { mode, consent } => {
             let report = security::system_scan(&mode, consent, &mut tick)?;
-            if report["exit_code"].as_i64() != Some(0) {
+            {
                 let mut d = s.data()?;
                 d.plan = None;
-                d.scanner_blocked = true;
+                if report["review_required"] == true {
+                    d.scanner_blocked = true
+                } else if mode == "full" {
+                    d.scanner_blocked = false
+                }
             }
             report
         }
@@ -753,6 +755,7 @@ async fn work(app: tauri::AppHandle, action: Action) -> Api<Value> {
                         "directory",
                         "journal",
                         "sha256",
+                        "worker_limits",
                         "actual_reclaimed_bytes", "exit_code","status","elapsed_seconds","review_required",
                         "reversal",
                         "verified",

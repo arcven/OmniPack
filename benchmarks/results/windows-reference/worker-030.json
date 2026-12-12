@@ -1,0 +1,92 @@
+{
+  "defender_system_consent": "Quick and full both stopped without acknowledgement",
+  "batch_timing": [
+    {
+      "limits": {
+        "buffer_bytes": 131072,
+        "cpu_rate_per_10000": null,
+        "process_commit_bytes": null,
+        "processes": 1,
+        "transfer_bytes_per_second": null,
+        "windows_job_verified": true
+      },
+      "name": "tiny",
+      "profile": "maximum",
+      "bytes": 11008,
+      "files": 2,
+      "sample_s": 0.0017816000000000002,
+      "estimate_s": 0.1017816,
+      "engine_s": 0.1020193,
+      "process_wall_s": 0.22628050000639632,
+      "wall_estimate_s": 0.1667816,
+      "error_s": 0.05949890000639632,
+      "worker_cpu_s": 0.0625,
+      "process_io_bytes": 36580,
+      "end_private_bytes": 1773568
+    },
+    {
+      "limits": {
+        "buffer_bytes": 65536,
+        "cpu_rate_per_10000": 7500,
+        "process_commit_bytes": 805306368,
+        "processes": 1,
+        "transfer_bytes_per_second": 67108864,
+        "windows_job_verified": true
+      },
+      "name": "mixed",
+      "profile": "balanced",
+      "bytes": 1565536,
+      "files": 3,
+      "sample_s": 0.0235075072265625,
+      "estimate_s": 0.2435299098491669,
+      "engine_s": 0.2485135,
+      "process_wall_s": 0.39377819997025654,
+      "wall_estimate_s": 0.3085299098491669,
+      "error_s": 0.08524829012108964,
+      "worker_cpu_s": 0.09375,
+      "process_io_bytes": 4730319,
+      "end_private_bytes": 1736704
+    },
+    {
+      "limits": {
+        "buffer_bytes": 32768,
+        "cpu_rate_per_10000": 3500,
+        "process_commit_bytes": 402653184,
+        "processes": 1,
+        "transfer_bytes_per_second": 8388608,
+        "windows_job_verified": true
+      },
+      "name": "longer",
+      "profile": "quiet",
+      "bytes": 16777216,
+      "files": 3,
+      "sample_s": 0.2612719666666667,
+      "estimate_s": 8.168501520156859,
+      "engine_s": 8.4592608,
+      "process_wall_s": 8.595717300020624,
+      "wall_estimate_s": 8.233501520156858,
+      "error_s": 0.3622157798637655,
+      "worker_cpu_s": 0.234375,
+      "process_io_bytes": 50648087,
+      "end_private_bytes": 1675264
+    }
+  ],
+  "weights": {
+    "source": 131164,
+    "archive": 2863,
+    "elements": 32771
+  },
+  "models": "Two valid headers, two truncations, two byte-identical weight codec recoveries",
+  "wof": {
+    "allocated_before": 3211264,
+    "allocated_after": 12288,
+    "logical_bytes": 2040000,
+    "actual_reclaimed_bytes": 0
+  },
+  "telemetry": {
+    "cpu_percent": 58.44155844155844,
+    "disk_read_bytes_per_second": 0.0,
+    "disk_write_bytes_per_second": 0.0
+  },
+  "cleanup": "Recycled one stale file, verified archive recovery, restored the same Recycle Bin entry"
+}

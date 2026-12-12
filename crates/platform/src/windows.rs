@@ -541,3 +541,26 @@ pub fn recycle_guarded(file: &File, path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+pub fn bound_worker(
+    child: &std::process::Child,
+    bytes: usize,
+    cpu_rate: u32,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+    extern "C" {
+        fn omni_bound_worker(
+            process: RawHandle,
+            bytes: usize,
+            cpu: u32,
+            out: *mut RawHandle,
+        ) -> u32;
+    }
+    let mut job = std::ptr::null_mut();
+    // The child remains alive through assignment. A successful call transfers one owned handle.
+    let error = unsafe { omni_bound_worker(child.as_raw_handle(), bytes, cpu_rate, &mut job) };
+    if error != 0 {
+        return Err(std::io::Error::from_raw_os_error(error as i32));
+    }
+    Ok(unsafe { OwnedHandle::from_raw_handle(job) })
+}

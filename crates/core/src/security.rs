@@ -94,9 +94,47 @@ fn defender_query(query: &str) -> Result<Value> {
 pub fn defender_details() -> Result<Value> {
     defender_query("$ErrorActionPreference='Stop'; Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureAge,DefenderSignaturesOutOfDate,QuickScanAge,FullScanAge | ConvertTo-Json -Compress")
 }
+// MSFT_MpThreatDetection.ThreatStatusID describes a vendor event. It cannot
+// establish the present location of a file or authorize remediation.
+fn describe_history(mut records: Value) -> Result<Value> {
+    let rows = records
+        .as_array_mut()
+        .context("Defender history returned an unexpected format")?;
+    let (mut quarantined, mut attention) = (0, 0);
+    for row in rows.iter_mut() {
+        ensure!(row.is_object(), "Invalid vendor event");
+        let code = row["ThreatStatusID"].as_u64();
+        let status = match code {
+            Some(1) => "Detected",
+            Some(2) => "Cleaned",
+            Some(3) => "Quarantined",
+            Some(4) => "Removed",
+            Some(5) => "Allowed",
+            Some(6) => "Blocked",
+            Some(102) => "Quarantine failed",
+            Some(103) => "Removal failed",
+            Some(104) => "Allow action failed",
+            _ => "Unknown status",
+        };
+        let problem = row["ActionSuccess"] != true
+            || !matches!(code, Some(2..=6))
+            || row["ThreatStatusErrorCode"]
+                .as_i64()
+                .is_some_and(|n| n != 0);
+        if code == Some(3) && !problem {
+            quarantined += 1
+        }
+        attention += usize::from(problem);
+        row["status_label"] = json!(status);
+        row["needs_review"] = json!(problem);
+    }
+    Ok(
+        json!({"records":records,"quarantine_events":quarantined,"needs_review":attention,"review":"windowsdefender://threat/"}),
+    )
+}
 pub fn detection_history() -> Result<Value> {
-    let entries=defender_query("$ErrorActionPreference='Stop'; $x=@(Get-MpThreatDetection | Sort-Object InitialDetectionTime -Descending | Select-Object -First 100 DetectionID,ThreatID,ThreatStatusID,ActionSuccess,@{n='Time';e={$_.InitialDetectionTime.ToString('o')}}); ConvertTo-Json -InputObject $x -Compress")?;
-    Ok(json!({"records":entries,"review":"windowsdefender://threat/"}))
+    let entries=defender_query("$ErrorActionPreference='Stop'; $x=@(Get-MpThreatDetection | Sort-Object InitialDetectionTime -Descending | Select-Object -First 100 DetectionID,ThreatID,ThreatStatusID,ThreatStatusErrorCode,CleaningActionID,ActionSuccess,@{n='Time';e={$_.InitialDetectionTime.ToString('o')}}); ConvertTo-Json -InputObject $x -Compress")?;
+    describe_history(entries)
 }
 pub fn security_review() -> Result<()> {
     Command::new(windows_directory()?.join("explorer.exe"))
@@ -119,23 +157,61 @@ pub fn clam_diagnostics() -> Result<Value> {
         json!({"available":true,"managed":antivirus::managed(),"signatures_present":output.status.success() && output.stdout.contains(&b'/'),"version_and_signatures":String::from_utf8_lossy(&output.stdout).trim(),"exit_code":output.status.code()}),
     )
 }
-pub fn system_scan(mode: &str, approved: bool, progress: crate::Progress<'_>) -> Result<Value> {
+fn scan_stamp(mode: &str) -> Option<u64> {
+    let stamps=defender_query("$ErrorActionPreference='Stop'; $s=Get-MpComputerStatus; @{quick=[long]$s.QuickScanEndTime.Ticks;full=[long]$s.FullScanEndTime.Ticks} | ConvertTo-Json -Compress").ok()?;
+    stamps.get(mode)?.as_u64()
+}
+fn scan_request(mode: &str, approved: bool) -> Result<[&'static str; 3]> {
     ensure!(
         approved,
         "Confirm the scanner's existing remediation policy before starting"
     );
-    let kind = match mode {
-        "quick" => "1",
-        "full" => "2",
-        _ => bail!("Unsupported Defender scan type"),
+    Ok([
+        "-Scan",
+        "-ScanType",
+        match mode {
+            "quick" => "1",
+            "full" => "2",
+            _ => bail!("Unsupported Defender scan type"),
+        },
+    ])
+}
+fn system_result(
+    mode: &str,
+    code: Option<i32>,
+    seconds: f64,
+    before: Option<u64>,
+    after: Option<u64>,
+) -> Value {
+    let confirmed = matches!((before,after),(Some(a),Some(b)) if b>a) && code == Some(0);
+    let status = if confirmed {
+        "Defender recorded a new scan completion. Review Windows Security for findings."
+    } else if code == Some(0) {
+        "Defender returned 0. Completion could not be independently confirmed. Check Windows Security."
+    } else {
+        scan_outcome("defender", code)
     };
+    json!({"engine":"defender","mode":mode,"review_required":!confirmed,"completion_confirmed":confirmed,
+        "exit_code":code,"status":status,"elapsed_seconds":seconds})
+}
+pub fn system_scan(mode: &str, approved: bool, progress: crate::Progress<'_>) -> Result<Value> {
+    let args = scan_request(mode, approved)?;
     let mut cmd = antivirus::command(&scanner_path("defender")?)?;
-    cmd.args(["-Scan", "-ScanType", kind]);
+    cmd.args(args);
+    let before = scan_stamp(mode);
     let start = Instant::now();
-    let code = antivirus::run(&mut cmd, "Defender running · elapsed seconds", progress)?;
-    Ok(
-        json!({"engine":"defender","mode":mode,"review_required":code!=Some(0),"exit_code":code,"status":scan_outcome("defender",code),"elapsed_seconds":start.elapsed().as_secs_f64()}),
-    )
+    let code = antivirus::run(
+        &mut cmd,
+        &format!("Defender {mode} scan · elapsed seconds"),
+        progress,
+    )?;
+    let seconds = start.elapsed().as_secs_f64();
+    let mut after = scan_stamp(mode);
+    if code == Some(0) && after == before {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        after = scan_stamp(mode);
+    }
+    Ok(system_result(mode, code, seconds, before, after))
 }
 pub fn status() -> Value {
     let managed = antivirus::managed();
@@ -254,7 +330,47 @@ fn scan_outcome(engine: &str, rc: Option<i32>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::scan_outcome;
+    use super::*;
+    #[test]
+    fn system_requests_and_vendor_completion_are_separate() {
+        for (mode, n) in [("quick", "1"), ("full", "2")] {
+            assert!(scan_request(mode, false).is_err());
+            assert_eq!(scan_request(mode, true).unwrap(), ["-Scan", "-ScanType", n]);
+            assert_eq!(
+                system_result(mode, Some(0), 1., Some(100), Some(101))["completion_confirmed"],
+                true
+            );
+            for (code, stamp) in [
+                (Some(2), Some(102)),
+                (Some(0), None),
+                (Some(0), Some(100)),
+                (None, Some(101)),
+            ] {
+                assert_eq!(
+                    system_result(mode, code, 1., Some(100), stamp)["review_required"],
+                    true
+                );
+            }
+        }
+        assert!(scan_request("custom", true).is_err());
+    }
+    #[test]
+    fn successful_and_failed_quarantine_events_are_distinct() {
+        let report = describe_history(json!([
+            {"ThreatStatusID":3,"ActionSuccess":true,"ThreatStatusErrorCode":0},
+            {"ThreatStatusID":102,"ActionSuccess":false},
+            {"ThreatStatusID":3,"ActionSuccess":false},
+            {"ThreatStatusID":4,"ActionSuccess":true},
+            {"ThreatStatusID":999}
+        ]))
+        .unwrap();
+        assert_eq!(report["quarantine_events"], 1);
+        assert_eq!(report["needs_review"], 3);
+        assert_eq!(report["records"][1]["status_label"], "Quarantine failed");
+        assert_eq!(report["records"][4]["status_label"], "Unknown status");
+        assert_eq!(describe_history(json!([])).unwrap()["quarantine_events"], 0);
+        assert!(describe_history(json!([null])).is_err());
+    }
     #[test]
     fn parses_vendor_summary() {
         let v = super::summarize(

@@ -66,7 +66,13 @@ def main():
             result,_=call("apply",dest,out,"--root",scope,"--approve",digest,"--profile",profile)
             wall=time.perf_counter()-start
             assert result["verified"]==len(sizes) and result["failed"]==0 and result["actual_reclaimed_bytes"]==0
-            trials.append(dict(name=name,profile=profile,bytes=sum(sizes),files=len(sizes),sample_s=plan["estimated_seconds"],estimate_s=result["estimated_with_profile_seconds"],engine_s=result["engine_seconds"],process_wall_s=wall,wall_estimate_s=result["estimated_process_wall_seconds"],error_s=wall-result["estimated_process_wall_seconds"],worker_cpu_s=result["worker_cpu_seconds"],process_io_bytes=result["process_io_bytes"],end_private_bytes=result["process_private_bytes"]))
+            limits=result["worker_limits"]
+            assert limits["windows_job_verified"] and limits["processes"]==1
+            memory,rate,cpu={"quiet":(384<<20,8<<20,3500),"balanced":(768<<20,64<<20,7500),"maximum":(None,None,None)}[profile]
+            assert (limits["process_commit_bytes"],limits["transfer_bytes_per_second"],limits["cpu_rate_per_10000"])==(memory,rate,cpu)
+            if rate:
+                assert result["engine_seconds"]>=4*sum(sizes)/rate
+            trials.append(dict(limits=limits,name=name,profile=profile,bytes=sum(sizes),files=len(sizes),sample_s=plan["estimated_seconds"],estimate_s=result["estimated_with_profile_seconds"],engine_s=result["engine_seconds"],process_wall_s=wall,wall_estimate_s=result["estimated_process_wall_seconds"],error_s=wall-result["estimated_process_wall_seconds"],worker_cpu_s=result["worker_cpu_seconds"],process_io_bytes=result["process_io_bytes"],end_private_bytes=result["process_private_bytes"]))
             if name=="tiny":
                 old=list(Path(result["directory"]).glob("*.omni"))
                 resumed,_=call("apply",dest,out,"--resume","--root",scope,"--approve",digest)

@@ -263,6 +263,7 @@ function App() {
     };
   }, [page, scan, offset, category]);
   function go(p: Page) {
+    setScannerConsent(false);
     setPendingFolder(undefined);setCleanupReview(undefined);
     setPage(p);
     setCategory("");
@@ -689,7 +690,7 @@ function App() {
                     </p>
                   ))}
                 </details>
-                <p>One file at a time. Quiet and Balanced check process memory and pace transfers at checkpoints. A memory overrun stops the file before publication.</p><label>Worker profile <select value={profile} onChange={e=>{setProfile(e.target.value);pref("profile",e.target.value)}}><option value="quiet">Quiet · 8 MiB/s · 35% active time · 384 MiB limit</option><option value="balanced">Balanced · 64 MiB/s · 75% active time · 768 MiB limit</option><option value="maximum">Maximum · unrestricted rate · 128 KiB buffer</option></select></label>
+                <p>One isolated worker processes one file at a time. Windows enforces CPU and memory limits. OmniPack paces archive data transfers.</p><label>Worker profile <select value={profile} onChange={e=>{setProfile(e.target.value);pref("profile",e.target.value)}}><option value="quiet">Quiet · 8 MiB/s · 35% CPU cap · 384 MiB limit</option><option value="balanced">Balanced · 64 MiB/s · 75% CPU cap · 768 MiB limit</option><option value="maximum">Maximum · unrestricted rate · 128 KiB buffer</option></select></label>
                 <label><input type="checkbox" checked={resume} onChange={e=>{setResume(e.target.checked);setApprove(false)}}/> Resume this exact batch in its original destination</label>
                 {button("Save full plan for review", {kind: "export_plan"})}
                 <label className="approval">
@@ -763,7 +764,7 @@ function App() {
         {page==="Security" && <section><h2>System scans and protection history</h2><p>Defender uses this PC’s existing security policy. A quick or full scan may quarantine or remediate files.</p>
         <label><input type="checkbox" checked={scannerConsent} onChange={e=>setScannerConsent(e.target.checked)}/> Approve the next system scan under the existing policy</label>
         <div className="actions">{["quick","full"].map(mode=><span key={mode}>{button("Start "+mode+" scan",{kind:"defender_scan",consent:scannerConsent,mode},false,!scannerConsent || !scanners.some(v=>v.engine==="defender" && v.ready))}</span>)}</div>
-        {button("Read detection and remediation history",{kind:"defender_history"})}
+        {button("Review quarantine and detection history",{kind:"defender_history"})}
         {button("Open Windows Security",{kind:"security_review"})}
         {button("Check ClamAV version and signatures",{kind:"clam_diagnostics"})}</section>}
         {page === "Security" && button("Read Defender protection and definition status", {kind: "defender_status"})}

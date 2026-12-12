@@ -318,20 +318,18 @@ fn run() -> Result<()> {
             roots,
         } => {
             let profile = serde_json::from_value(json!(profile))?;
-            let batch =
-                omnipack_core::control::run(profile, Arc::new(AtomicBool::new(false)), || {
-                    jobs::execute_reviewed(
-                        &jobs::load_plan(&plan)?,
-                        &approve,
-                        &roots,
-                        &destination,
-                        &stop,
-                        &mut progress,
-                        resume,
-                    )
-                })?;
-            let v = json!(batch);
-            if batch.failed > 0 || batch.cancelled {
+            let v = omnipack_core::worker::apply(
+                &jobs::load_plan(&plan)?,
+                &approve,
+                &roots,
+                &destination,
+                resume,
+                profile,
+                &stop,
+                &AtomicBool::new(false),
+                &mut progress,
+            )?;
+            if v["failed"].as_u64().unwrap_or(1) > 0 || v["cancelled"] == true {
                 if let Some(p) = &cli.output {
                     jobs::save_json(p, &v)?;
                 }
@@ -413,6 +411,9 @@ fn run() -> Result<()> {
     Ok(())
 }
 fn main() {
+    if omnipack_core::worker::dispatch() {
+        return;
+    }
     if let Err(e) = run() {
         eprintln!("OmniPack: {e:#}");
         std::process::exit(1)

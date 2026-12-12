@@ -2,7 +2,7 @@
 
 Windows 11 x64, 12 December 2026. This is an unsigned engineering preview. **Pass** applies to the tested scope in each row. **Partial** means a material limitation or untested path remains. **Unavailable** means the required dependency was absent. See the [repeatable checks](docs/acceptance.md) and [recorded measurements](benchmarks/results/windows-reference/acceptance-030.json). Public links still serve 0.2.1.
 
-**35 passed, 4 partial, 0 unavailable.**
+**37 passed, 2 partial, 0 unavailable.**
 
 | ID | Capability | Status | Observed evidence and limits |
 |---|---|---|---|
@@ -24,8 +24,8 @@ Windows 11 x64, 12 December 2026. This is an unsigned engineering preview. **Pas
 | 16 | SHA-256 integrity | Pass | Corrupt archives, wrong fingerprints and changed sources were rejected. Existing outputs were kept. Verification covers primary file content. |
 | 17 | Microsoft Defender | Pass | Health lookup and a disposable benign folder scan worked. Vendor exit code 0 was preserved. Users should check Windows Security for actual protection history. |
 | 18 | ClamAV | Pass | ClamAV 1.5.5, daily database 28208, reported 3,628,211 signatures. A benign file and folder returned 0 with the official databases. The engine separately returned 1 for an isolated hash of harmless text. This was a test signature. The managed definition update succeeded. |
-| 19 | Full antivirus scan | Partial | Defender quick and full controls use separate consent and report elapsed time and vendor codes. Both rejected requests without consent. Live system scans can remediate personal files and were kept out of the local test. |
-| 20 | Quarantine review | Partial | Defender history returned detection and remediation fields. Windows Security remains the sole quarantine manager. Live quarantine or restore of a flagged file has not been exercised. |
+| 19 | Full antivirus scan | Partial | The tests covered both command types, consent refusal, matching completion timestamps and ambiguous vendor responses. The UI clears consent when leaving Security. Live Defender quick and full system scans remain untested under the local-fixtures-only scope. |
+| 20 | Quarantine review | Pass | Read-only review covers the latest 100 Defender events. Earlier live queries returned vendor history. Native and React fixtures now distinguish successful quarantine, action errors, unknown status and empty history. The Windows Security URI handler is registered. Past actions are separate from live inventory. Quarantining and restoring real items remain vendor-managed and untested. |
 | 21 | Exact duplicates | Pass | Two identical fixture notes yielded one SHA-256 group. Hard links were counted once and duplicate candidates reserved for review. |
 | 22 | Temporary files | Pass | Reviewed aged .tmp and .temp fixtures. Fresh files and unrelated suffixes were excluded. Unfinished .part and .crdownload files require the local Downloads tree. Review remains per file with a 30-day minimum and a verified backup. |
 | 23 | Permission-based cleanup | Pass | A wrong approval preserved the file. One eligible disposable item went to the Recycle Bin after verified backup. Both shell restoration and independent archive recovery matched. Zero bytes were claimed. |
@@ -33,7 +33,7 @@ Windows 11 x64, 12 December 2026. This is an unsigned engineering preview. **Pas
 | 25 | Approved batch | Pass | The desktop blocked execution before approval. Two approved copies verified with no failures. Reloading the plan required fresh approval and reused both files. Archive, cleanup and in-place actions require separate decisions. |
 | 26 | Progress | Pass | Scan counts, stage updates, elapsed time and measured batch progress were observed. Unknown work has no synthetic percentage. |
 | 27 | Pause, resume and cancel | Pass | Checkpoint cancellation during encoding, verification and a pause passed. A forced CLI termination during file two left one verified copy. A new process reused it and verified all three while preserving originals. Multi-root restart retained the completed root, rejected a different selection and refreshed the interrupted root. Real power loss was not simulated. |
-| 28 | Resource profiles | Partial | One worker per batch. Quiet and Balanced use 8 and 64 MiB/s, 35% and 75% activity and 384 and 768 MiB private memory checks. Maximum has no rate cap. Windows CPU, process I/O and private bytes were measured. Over-budget rejection was tested. Cooperative checkpoints allow short overshoots and do not enforce kernel-wide quotas. |
+| 28 | Resource profiles | Pass | The desktop and CLI use one isolated Windows worker. Job membership, process count, CPU caps and memory ceilings are checked before releasing a plan. The kernel denied a 96 MiB commit inside a 64 MiB test job. [Three profile runs](benchmarks/results/windows-reference/worker-030.json) tested measured logical throughput, CPU and memory. Physical disk bandwidth is outside the application cap. |
 | 29 | Recovery vault | Pass | The vault resolves original names and numbered batch archives from the approved plan. It offers a fresh destination per file, checking the stored SHA-256 before commit. A valid but substituted archive failed with no output. NTFS reversal still requires a new review, and optional external media formats use their own decoders. |
 | 30 | Operation history | Pass | SQLite persisted across connections. The desktop displayed durable batch history and a local vault. Vault pages contain 50 operations. Journal review shows the last 50 events. CLI and browser jobs have separate scope. |
 | 31 | Reports | Pass | A separate reader checked the JSON batch count and destination. Python SQLite verified the version 2 snapshot, five rows and matching allocation totals. Reports contain private paths. |
@@ -43,7 +43,7 @@ Windows 11 x64, 12 December 2026. This is an unsigned engineering preview. **Pas
 | 35 | Public website | Pass | The [public 0.2.1 lab](https://arcven.github.io/OmniPack/#lab) loaded at mobile size and exercised file compression. Draft assets are separate. |
 | 36 | Local browser tool | Pass | Gzip recovery, JPEG, PNG and video checks ran in Edge. Firefox and mobile-viewport WebKit exercised gzip and JPEG. Write access depends on browser capability. Disk, memory and codec limits apply. |
 | 37 | Public repository | Pass | [arcven/OmniPack](https://github.com/arcven/OmniPack) was reachable with an MIT license. The draft uses a separate release branch. |
-| 38 | Windows installer | Partial | Unsigned x64 NSIS built. Portable desktop ran with WebView2 158.0.4370.61 on the host. A disposable VM is required for clean installation, 0.1.0 upgrade, runtime checks, portable validation and uninstall. |
+| 38 | Windows installer | Partial | The x64 NSIS payload launched in WebView2 158.0.4370.61 with a clean test profile and a profile previously used by the extracted 0.1.0 desktop. The theme and fixture survived. No installation, in-place setup upgrade or uninstall was performed on the personal machine. These checks still need a disposable Windows VM. |
 | 39 | Research | Pass | [Benchmarks](BENCHMARKS.md), [research](RESEARCH.md) and this version's machine-readable fixture results distinguish actual measurements from assumptions. |
 
 ## Timing evidence
@@ -68,6 +68,10 @@ We used the short baseline trials to set an initial allowance of 50 ms per file 
 | B | tiny | 0.1041 | 0.1115 | 0.1691 | 0.1748 | +0.0057 |
 | B | mixed | 0.2435 | 0.2723 | 0.3085 | 0.3432 | +0.0347 |
 | B | longer | 8.1685 | 8.3802 | 8.2335 | 8.4441 | +0.2106 |
+
+## Isolated worker results
+
+The next local trial used the same synthetic data with the new worker. Maximum completed in 0.226 seconds end-to-end, Balanced in 0.39 seconds and Quiet in 8.60 seconds. Their wall estimates were low by 0.06, 0.09 and 0.36 seconds respectively. Inputs differ by profile. These numbers include the worker launch. For system scan and history checks see the [local fixture procedure](docs/acceptance.md).
 
 ## Failures and release gates
 

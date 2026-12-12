@@ -36,7 +36,7 @@ Archiving makes another copy. Both copies occupy storage. Only a measured change
 
 ## Antivirus checks on Windows
 
-Choose **Security**, then **Scan file** or **Scan folder** under Microsoft Defender or ClamAV. Authorize only the item you intend to check. Watch the elapsed time and review the vendor result code. Defender may use cloud protection under existing policy. For a quick or full system scan, read the policy warning and confirm the next scan. Windows Security manages detections, quarantine and remediation. Review protection history even after a successful scan.
+Choose **Security**, then **Scan file** or **Scan folder** under Microsoft Defender or ClamAV. Authorize only the item you intend to check. Watch the elapsed time and review the vendor result code. Defender may use cloud protection under existing policy. For a quick or full system scan, read the policy warning and confirm the next scan. Windows Security manages detections, quarantine and remediation. Use **Review quarantine and detection history** to see reported actions and failures. The history counts describe past events. Open Windows Security to check current quarantine contents. System-scan results distinguish a new Defender completion timestamp from an exit code alone.
 
 **Set up ClamAV** downloads the [ClamAV 1.5.5 Windows x64 package](https://github.com/Cisco-Talos/clamav/releases/tag/clamav-1.5.5) to your local app data and checks its SHA-256 before extraction. The optional scanner remains separate from the release ZIP. Use **Update ClamAV definitions** regularly. This add-on runs on demand and installs no service. ClamAV file and folder checks use official databases and leave files in place. A missing or expired definition set, unreadable input or scanner limit can reduce coverage. No scan proves a file is safe.
 
@@ -65,6 +65,8 @@ The local experimental build also offers per-file NTFS compression under **Compr
 ## Coverage and limits
 
 A scan accepts up to 32 roots and traverses up to 96 levels. It indexes beyond 50,000 files on disk. Review each root for incomplete coverage, access errors or cancellation. The CLI returns a page of up to 1,000 entries by default. Use a snapshot for the full catalog. Repeating a scan with different offsets reads the filesystem again. Archive planning separately limits candidate count and memory use. Narrow the scope when a plan is marked partial. **Resume selected drives** reuses completed drive results for the identical selection within 24 hours. A new drive scan replaces this checkpoint. The scanner excludes system and credential locations, reparse points and offline placeholders.
+
+Quiet and Balanced batches run in an isolated Windows process with verified CPU and memory limits. The archive stream is paced separately from physical disk activity. Maximum uses one worker without a rate cap. If the process closes early, resume the saved plan.
 
 Use **Operation History** for the local vault and individual batch journals. To resume a batch within 24 hours, load its saved `approved-plan.json` in **Optimization Plans**, confirm the original scope again and select the same parent destination. The program checks existing outputs before reusing them. In the vault, choose **Review files to restore** and **Verify and restore a copy**. Smart Cleanup requires a verified archive and separate approval for each eligible temporary file or unfinished download at least 30 days old. The Recycle Bin continues to use disk space.
 

@@ -44,7 +44,7 @@ export function OperationResult({kind,value,open,vault}:{kind:string,value:unkno
   }
   if(kind==='apply') return <section className="result"><h2>{v.cancelled?'Batch cancelled':v.failed?'Batch finished with errors':'Batch complete'}</h2>
     <Details items={[[ 'Verified archives',number(v.verified)],['Failed files',number(v.failed)],['Disk space reclaimed',number(v.actual_reclaimed_bytes)+' bytes']]}/>
-    <p>Batch engine {number(v.engine_seconds)} s · profile estimate {number(v.estimated_with_profile_seconds)} s · reused {number(v.reused)} verified archives.</p>{typeof v.worker_cpu_seconds==="number" && <p>Worker CPU {number(v.worker_cpu_seconds)} s · process transfers {number(v.process_io_bytes)} bytes · private memory at finish {number(v.process_private_bytes)} bytes</p>}<p>Originals remain in place. The output folder contains the archives and batch journal.</p><OutputLocation path={label(v.directory)} open={open}/></section>
+    {fields(v.worker_limits).windows_job_verified===true && <p>Windows verified the isolated worker limits.</p>}<p>Batch engine {number(v.engine_seconds)} s · profile estimate {number(v.estimated_with_profile_seconds)} s · reused {number(v.reused)} verified archives.</p>{typeof v.worker_cpu_seconds==="number" && <p>Worker CPU {number(v.worker_cpu_seconds)} s · process transfers {number(v.process_io_bytes)} bytes · private memory at finish {number(v.process_private_bytes)} bytes</p>}<p>Originals remain in place. The output folder contains the archives and batch journal.</p><OutputLocation path={label(v.directory)} open={open}/></section>
   if(kind==='cleanup_apply')return <section className="result"><h2>File moved to Recycle Bin</h2><p>{label(v.source)} · 0 bytes reclaimed. Restore using the Recycle Bin or this verified archive.</p><OutputLocation path={label(v.output)} open={open}/></section>
   if(kind==='wof_copy')return <section className="result"><h2>Verified WOF copy</h2><p>{number(v.allocated_before)} → {number(v.allocated_after)} allocated bytes · originals retained · 0 bytes reclaimed.</p><OutputLocation path={label(v.output)} open={open}/></section>
   if(kind==='exact_jpeg'||kind==='exact_flac') return <section className="result"><h2>Exact {kind==="exact_jpeg"?"JPEG":"WAV"} reconstruction verified</h2><p>{number(v.original_bytes)} original bytes · {number(v.packed_bytes)} archive bytes. File bytes and metadata matched.</p><p>{label(v.recovery)}</p><OutputLocation path={label(v.output)} open={open}/></section>
@@ -79,7 +79,16 @@ export function OperationResult({kind,value,open,vault}:{kind:string,value:unkno
     </section>
   }
   if(kind==='clam_update'||kind==='clam_diagnostics')return <section className="result"><h2>ClamAV diagnostics</h2><p>{label(v.available?v.version_and_signatures:v.status)}</p>{v.available===true && <p>{v.signatures_present?'Signature database detected.':'Missing definitions. Update before scanning.'}</p>}</section>
-  if(kind==='defender_history')return <section className="result"><h2>Defender detection history</h2>{Array.isArray(v.records)&&v.records.length?v.records.map((r,i)=>{const row=fields(r);return <p key={i}>{label(row.Time)} · threat {number(row.ThreatID)} · vendor status {number(row.ThreatStatusID)} · action success {String(row.ActionSuccess)}</p>}):<p>Defender returned no detection records.</p>}</section>
+  if(kind==='defender_history')return <section className="result"><h2>Defender protection history</h2>
+    <Details items={[["Quarantine actions reported",number(v.quarantine_events)],["Events to review",number(v.needs_review)]]}/>
+    <p>Up to 100 recent events. Use Windows Security to check current quarantine contents and manage items.</p>
+    {Array.isArray(v.records)&&v.records.length?<ol>{v.records.map((r,i)=>{
+      const row=fields(r)
+      return <li key={i}><b>{label(row.status_label)}</b> · {label(row.Time)}
+        <p>Threat {String(row.ThreatID??"unknown")} · status {number(row.ThreatStatusID)} · action {row.ActionSuccess===true?"succeeded":row.ActionSuccess===false?"failed":"unknown"}</p>
+        {row.needs_review===true && <p>Review in Windows Security{row.ThreatStatusErrorCode?" · error "+String(row.ThreatStatusErrorCode):""}</p>}
+      </li>
+    })}</ol>:<p>Defender returned no detection records.</p>}</section>
   if(kind==='defender_status') return <section className="result"><h2>Microsoft Defender status</h2>
     <Details items={[[ 'Antivirus',flag(v.AntivirusEnabled)],['Real-time protection',flag(v.RealTimeProtectionEnabled)],['Defender service',flag(v.AMServiceEnabled)],
       ['Last quick scan',typeof v.QuickScanAge==='number'&&v.QuickScanAge<65535?number(v.QuickScanAge)+' days ago':'No date reported'],['Last full scan',typeof v.FullScanAge==='number'&&v.FullScanAge<65535?number(v.FullScanAge)+' days ago':'No date reported'],['Definition version',label(v.AntivirusSignatureVersion)],['Definition age',number(v.AntivirusSignatureAge)+' days'],['Definitions out of date',v.DefenderSignaturesOutOfDate===true?'Yes':v.DefenderSignaturesOutOfDate===false?'No':'Unknown']]}/></section>
