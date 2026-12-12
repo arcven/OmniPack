@@ -38,7 +38,7 @@ async function writeChecked(handle: FileSystemFileHandle, blob: Blob, beforeComm
 
 // Request OS permission from the confirmation click, before awaiting other work.
 export async function replaceMedia(handle: ChosenHandle, source: File, digest: string, output: Blob) {
-  if (output.size >= source.size || !/\.(jpe?g|mp4|mov|webm)$/i.test(source.name)) throw Error('No smaller same-format copy is available.')
+  if (output.size >= source.size || !/\.(jpe?g|png|mp4|mov|webm)$/i.test(source.name)) throw Error('No smaller same-format copy is available.')
   if (handle.requestPermission && await handle.requestPermission({mode:'readwrite'}) !== 'granted') {
     throw Error('Write permission was declined. You can still save a copy.')
   }

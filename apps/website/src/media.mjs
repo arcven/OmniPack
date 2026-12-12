@@ -1,8 +1,9 @@
+import { optimizePng } from './png.mjs'
 import { withOutput } from './disk.mjs'
 
 export function mediaKind(name) {
   const ext = name.split('.').pop().toLowerCase()
-  return ['jpg','jpeg'].includes(ext) ? 'jpeg' : ['mp4','mov','webm'].includes(ext) ? ext : null
+  return ['jpg','jpeg'].includes(ext) ? 'jpeg' : ['mp4','mov','webm','png'].includes(ext) ? ext : null
 }
 
 async function photo(file) {
@@ -87,7 +88,23 @@ export async function mediaCopy(file, directory, progress) {
   const started = performance.now()
   const kind = mediaKind(file.name)
   if (!kind) throw Error('Same-format encoding supports JPEG, MP4, MOV and WebM. Choose exact archive for other files.')
-  const candidate = kind === 'jpeg' ? await photo(file) : await video(file, kind, directory, progress)
+  const candidate = kind === 'png' ? await optimizePng(file) : kind === 'jpeg' ? await photo(file) : await video(file, kind, directory, progress)
   const keptOriginal = candidate.size >= file.size
   return { packed:keptOriginal ? file : candidate, keptOriginal, totalMs:performance.now()-started }
+}
+
+export async function inspectMedia(file){
+  const {Input,BlobSource,MP4,QTFF,WEBM,MATROSKA,WAVE,FLAC,MP3,ADTS}=await import('mediabunny')
+  const input=new Input({formats:[MP4,QTFF,WEBM,MATROSKA,WAVE,FLAC,MP3,ADTS],source:new BlobSource(file)})
+  try{
+    const format=(await input.getFormat()).name
+    const tracks=await input.getTracks()
+    if(tracks.length>128)throw Error('Track count exceeds the inspection budget.')
+    return {format,tracks:await Promise.all(tracks.map(async t=>{
+      const codec=await t.getCodec()||'unknown codec'
+      if(t.isAudioTrack())return 'Audio · '+codec+' · '+await t.getNumberOfChannels()+' channels · '+await t.getSampleRate()+' Hz'
+      if(t.isVideoTrack())return 'Video · '+codec+' · '+await t.getDisplayWidth()+' × '+await t.getDisplayHeight()
+      return t.type+' · '+codec
+    }))}
+  }finally{input.dispose()}
 }

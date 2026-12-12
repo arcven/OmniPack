@@ -1,3 +1,4 @@
+import { AllocationMap } from "./AllocationMap";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
@@ -53,6 +54,7 @@ type Drive = {
   compression_supported: boolean | null;
 };
 type Telemetry = {
+  sample_ms:number;disk_read_bytes:number|null;disk_write_bytes:number|null;
   idle_100ns: number;
   kernel_100ns: number;
   user_100ns: number;
@@ -61,6 +63,7 @@ type Telemetry = {
   logical_processors: number;
 };
 type Summary = {
+  coverage:{path:string,state:string,files:number,allocated:number,logical:number,errors:number,excluded:number,repeated:number,seconds:number}[];
   files: number;
   logical: number;
   allocated: number;
@@ -89,6 +92,7 @@ type Plan = {
   count: number;
   estimated_archive_reduction: number;
   estimated_seconds: number;
+  estimates:Record<string,number>;
   duplicate_groups: number;
   cleanup_files: number;
   roots: string[];
@@ -99,11 +103,12 @@ type Plan = {
 type Action = {
   kind: string;
   approved?:string;
-  roots?: string[];
+  roots?: string[];path?:string;
   engine?: string;
   fingerprint?: string;
+  offset?:number;resume?:boolean;profile?:string;mode?:string;consent?:boolean;
 };
-type EventData = { stage: string; count: number };
+type EventData = { stage: string; count: number; elapsed:number };
 type NativeReview={fingerprint:string,review:{path:string,requested_compressed:boolean,before:{logical_bytes:number,allocated_bytes:number}}};
 function bytes(n: number | null | undefined) {
   if (n == null) return "—";
@@ -146,6 +151,9 @@ function App() {
     [offset, setOffset] = useState(0),
     [category, setCategory] = useState(""),
     [entry, setEntry] = useState<Entry>();
+  const [cleanupReview,setCleanupReview]=useState<{review:{path:string},fingerprint:string}>();
+  const [scannerConsent,setScannerConsent]=useState(false);
+  const [paused,setPaused]=useState(false),[profile,setProfile]=useState(stored("profile","balanced")),[resume,setResume]=useState(false);
   const [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
     [progress, setProgress] = useState<EventData>(),
@@ -154,6 +162,7 @@ function App() {
     [reportKind, setReportKind] = useState(""),
     [exported, setExported] = useState(""),
     [approve, setApprove] = useState(false);
+  const [disk,setDisk]=useState<[number,number]>();
   const [tele, setTele] = useState<Telemetry>(),
     [cpu, setCpu] = useState<number>(),
     [scanners, setScanners] = useState<
@@ -191,24 +200,30 @@ function App() {
       .catch((e) => setError(String(e)));
     invoke<boolean>("native_available").then(setNativeAvailable).catch(()=>setNativeAvailable(false));
     let prev: Telemetry | undefined,
-      alive = true;
+      alive = true, sampling=false;
     const sample = async () => {
+      if(sampling)return;sampling=true;
       try {
         const t = await invoke<Telemetry>("telemetry");
         if (!alive) return;
         if (prev) {
           const dt =
             t.kernel_100ns + t.user_100ns - prev.kernel_100ns - prev.user_100ns;
-          if (dt > 0) setCpu(100 * (1 - (t.idle_100ns - prev.idle_100ns) / dt));
+          const idle=t.idle_100ns-prev.idle_100ns;
+          setCpu(dt>0 && idle>=0 && idle<=dt ? 100*(1-idle/dt):undefined);
+          const seconds=(t.sample_ms-prev.sample_ms)/1000;
+          if(seconds>0 && t.disk_read_bytes!==null && prev.disk_read_bytes!==null && t.disk_write_bytes!==null && prev.disk_write_bytes!==null && t.disk_read_bytes>=prev.disk_read_bytes && t.disk_write_bytes>=prev.disk_write_bytes)
+            setDisk([(t.disk_read_bytes-prev.disk_read_bytes)/seconds,(t.disk_write_bytes-prev.disk_write_bytes)/seconds]);
+          else setDisk(undefined);
         }
         prev = t;
         setTele(t);
       } catch {
         if (alive) {
-          setTele(undefined);
+          prev=undefined;setDisk(undefined);setTele(undefined);
           setCpu(undefined);
         }
-      }
+      } finally {sampling=false;}
     };
     sample();
     const id = window.setInterval(sample, 2000);
@@ -247,7 +262,7 @@ function App() {
     };
   }, [page, scan, offset, category]);
   function go(p: Page) {
-    setPendingFolder(undefined);
+    setPendingFolder(undefined);setCleanupReview(undefined);
     setPage(p);
     setCategory("");
     setOffset(0);
@@ -259,7 +274,8 @@ function App() {
   async function work(action: Action, place: Page = page) {
     if (busy) return;
     if(action.kind==="native_review" || action.kind==="native_apply"){setNativeApproved(false);setNativeReview(undefined)}
-    setBusy(action.kind);
+    if(action.kind==="defender_scan")setScannerConsent(false);
+    setPaused(false);setBusy(action.kind);
     if (!["export","export_plan","export_catalog"].includes(action.kind)) setReport(undefined);
     setExported("");
     setProgress(undefined);
@@ -277,7 +293,10 @@ function App() {
         setApprove(false);
         go((["AI Models","Smart Cleanup","Duplicate Files","Optimization Plans"] as Page[]).includes(place) ? place : "Storage Analyzer");
       }
-      if (action.kind === "plan") {
+      if(action.kind==="cleanup_review")setCleanupReview(value as typeof cleanupReview);
+      if(action.kind==="cleanup_apply"){setCleanupReview(undefined);setScan(undefined);setPlan(undefined);setRows([]);setEntry(undefined);}
+      if (action.kind === "plan" || action.kind==="load_plan") {
+        setResume(action.kind==="load_plan");
         setPlan(value as Plan);
         setApprove(false);
       }
@@ -432,11 +451,11 @@ function App() {
     "Storage Analyzer":
       "Logical file sizes, disk allocation, and coverage from your latest scan.",
     "Smart Cleanup":
-      "Review .tmp files last modified at least 30 days ago. Each remains at its original location.",
+      "Review .tmp files last modified at least 30 days ago. Recycling one file requires your approval and a verified recovery archive.",
     "Duplicate Files":
       "Compare SHA-256 fingerprints of eligible, equal-size files. Hard links count once.",
     "AI Models":
-      "Explore model files identified by filename extension. Byte sizes come from the filesystem.",
+      "Review model candidates by extension. Inspect a supported GGUF or Safetensors header without running the model.",
     "Optimization Plans":
       "Sample eligible files, compare LZ4 and Zstandard, and review a batch of verified archive copies.",
     Compression:
@@ -448,7 +467,7 @@ function App() {
     Security:
       "Check locally installed scanners and request a folder scan. Defender may use cloud protection according to your Windows settings.",
     "Operation History":
-      "Open the durable journal from a batch output folder to review completed and interrupted operations.",
+      "Review local operations in the recovery vault. Open a batch journal for individual files and verification results.",
   };
   return (
     <div className="shell">
@@ -530,6 +549,7 @@ function App() {
                 value={String(tele?.logical_processors ?? "—")}
               />
             </div>
+            <p>Physical disk throughput · {disk ? bytes(disk[0])+"/s read · "+bytes(disk[1])+"/s written" : "Awaiting two available disk-counter samples"}</p>
             <h2>Local volumes</h2>
             {scopes()}
           </>
@@ -549,7 +569,7 @@ function App() {
             </div>
             <p>
               Protected directories, reparse points, and cloud placeholders are
-              excluded. Each scan can index up to 50,000 files.
+              excluded. The full catalog is stored on disk and shown in pages.
             </p>
           </>
         )}
@@ -558,6 +578,9 @@ function App() {
             {metrics}
             {scan && (
               <>
+                <h2>Coverage by selected root</h2>
+                {scan.coverage.map(r=><p key={r.path}><strong>{r.path}</strong> · {r.state} · {r.files.toLocaleString()} files · {bytes(r.logical)} logical · {bytes(r.allocated)} allocated · {r.errors} errors · {r.excluded} excluded · {r.repeated} repeated · {r.seconds.toFixed(2)} s</p>)}
+                <AllocationMap key={JSON.stringify(scan.coverage)} />
                 <h2>Storage by category</h2>
                 <div className="bars">
                   {Object.entries(scan.categories)
@@ -594,7 +617,10 @@ function App() {
             {table}
           </>
         )}
+        {page==="AI Models" && button("Inspect model structure",{kind:"inspect_model"})}
         {["AI Models", "Smart Cleanup"].includes(page) && table}
+        {page==="Smart Cleanup" && entry && button("Review recycling this file",{kind:"cleanup_review",path:entry.path})}
+        {page==="Smart Cleanup" && cleanupReview && entry?.path===cleanupReview.review.path && <section><h2>Approve recycling one file</h2><code>{cleanupReview.review.path}</code><p>OmniPack will first save a verified recovery archive. The original goes to the Windows Recycle Bin, which still uses disk space.</p>{button("Approve and choose recovery archive",{kind:"cleanup_apply",fingerprint:cleanupReview.fingerprint})}</section>}
         {entry &&
           ["Storage Analyzer", "AI Models", "Smart Cleanup"].includes(page) && (
             <section className="inspector">
@@ -618,8 +644,9 @@ function App() {
           )}
         {page === "Optimization Plans" && (
           <>
+            {button("Load an interrupted batch plan",{kind:"load_plan"})}
             {button("Build archive plan", { kind: "plan" }, true, !scan)}
-            {!scan && <div><p>Analyze a folder to build a plan.</p>{button("Analyze a folder",{kind:"folder"})}</div>}
+            {!scan && !plan && <div><p>Analyze a folder to build a new plan.</p>{button("Analyze a folder",{kind:"folder"})}</div>}
             {plan && (
               <>
                 <div className="metrics">
@@ -629,21 +656,21 @@ function App() {
                     value={bytes(plan.estimated_archive_reduction)}
                   />
                   <Metric
-                    label="Estimated duration"
+                    label="Estimated time with profile"
                     value={
                       plan.count === 0 ? "—" : "≈ " +
-                      Math.max(1, Math.ceil(plan.estimated_seconds)) +
+                      (plan.estimates[profile]??plan.estimated_seconds).toFixed(3) +
                       " s"
                     }
                   />
                 </div>
-                <p>
+                <p>Plan fingerprint <code>{plan.fingerprint}</code></p><p>
                   {plan.roots.join(", ")} · {plan.skipped} skipped{" "}
-                  {plan.truncated ? "· Partial scan" : ""}
+                  {plan.truncated ? "· Partial scan or plan budget reached" : ""}
                   {" · "}{plan.duplicate_groups} duplicate groups and {plan.cleanup_files} cleanup candidates reserved for review
                 </p>
                 <p>
-                  The estimate uses sampled codec and hash timings. Disk load
+                  The estimate uses sampled codec and hash timings plus the selected worker limits. Disk load
                   and file contents can change it. Creating extra archive copies
                   reclaims 0 bytes.
                 </p>
@@ -655,6 +682,8 @@ function App() {
                     </p>
                   ))}
                 </details>
+                <label>Worker profile <select value={profile} onChange={e=>{setProfile(e.target.value);pref("profile",e.target.value)}}><option value="quiet">Quiet · 8 MiB/s · 35% active time · 32 KiB buffer</option><option value="balanced">Balanced · 64 MiB/s · 75% active time · 64 KiB buffer</option><option value="maximum">Maximum · unrestricted rate · 128 KiB buffer</option></select></label>
+                <label><input type="checkbox" checked={resume} onChange={e=>{setResume(e.target.checked);setApprove(false)}}/> Resume this exact batch in its original destination</label>
                 {button("Save full plan for review", {kind: "export_plan"})}
                 <label className="approval">
                   <input
@@ -662,12 +691,12 @@ function App() {
                     checked={approve}
                     onChange={(e) => setApprove(e.target.checked)}
                   />
-                  I approve creating {plan.count} archive copies in the
+                  I approve {resume ? "checking and resuming" : "creating"} {plan.count} archive copies in the
                   destination I select.
                 </label>
                 {button(
                   "Choose destination and run",
-                  { kind: "apply", fingerprint: plan.fingerprint },
+                  { kind: "apply", fingerprint: plan.fingerprint,resume,profile },
                   true,
                   !approve || !plan.count,
                 )}
@@ -687,7 +716,11 @@ function App() {
         {page === "Compression" && <details><summary>Save a separate OmniPack archive (.omni)</summary>
           <p>Create a verified archive for the Recovery tool. The original stays in place.</p>
           {button("Save .omni archive", { kind: "pack" })}</details>}
-        {page==="Compression" && nativeAvailable && <section><h2>Experimental NTFS compression</h2>
+        {page==="Compression" && <details><summary>Exact JPEG reconstruction (.jxl)</summary><p>Requires the upstream libjxl 0.13.0 x64 static tools. The original JPEG and metadata are compared before saving a new archive.</p>{button("Archive a JPEG exactly",{kind:"exact_jpeg"})}</details>}
+        {page==="Compression" && <details><summary>Verified WAV to FLAC</summary><p>Requires the Xiph FLAC 1.5.0 Win64 folder. Only recordings that reconstruct the complete WAV file pass verification.</p>{button("Save a verified FLAC",{kind:"exact_flac"})}</details>}
+        {page==="Compression" && nativeAvailable && <section><h2>Windows transparent compression</h2>
+          {button("Save a read-mostly WOF copy",{kind:"wof_copy"})}
+          <h3>Experimental in-place NTFS compression</h3>
           <p>Review one eligible text file for compression or expansion at its existing path. Keep a separate backup. This operation records a journal and verifies the primary file contents.</p>
           {button("Review a text file",{kind:"native_review"})}
           {nativeReview && <div className="inspector"><code>{nativeReview.review.path}</code>
@@ -703,6 +736,8 @@ function App() {
         )}
         {page === "Benchmark Laboratory" &&
           button("Benchmark a file", { kind: "benchmark" }, true)}
+        {["Recovery","Operation History"].includes(page) && button("Open local recovery vault",{kind:"vault",offset:0})}
+        {reportKind==="vault" && reportPage===page && report!=null && <div className="actions">{button("Previous 50 operations",{kind:"vault",offset:Math.max(0,Number((report as {offset:number}).offset)-50)},false,(report as {offset:number}).offset===0)}{button("Next 50 operations",{kind:"vault",offset:(report as {offset:number}).offset+50},false,(report as {offset:number}).offset+50>=(report as {total:number}).total)}</div>}
         {page === "Operation History" &&
           button("Open batch journal", { kind: "history" }, true)}
         {page === "Security" &&
@@ -726,6 +761,12 @@ function App() {
               )}
             </section>
           ))}
+        {page==="Security" && <section><h2>System scans and protection history</h2><p>Defender uses this PC’s existing security policy. A quick or full scan may quarantine or remediate files.</p>
+        <label><input type="checkbox" checked={scannerConsent} onChange={e=>setScannerConsent(e.target.checked)}/> Approve the next system scan under the existing policy</label>
+        <div className="actions">{["quick","full"].map(mode=><span key={mode}>{button("Start "+mode+" scan",{kind:"defender_scan",consent:scannerConsent,mode},false,!scannerConsent)}</span>)}</div>
+        {button("Read detection and remediation history",{kind:"defender_history"})}
+        {button("Open Windows Security",{kind:"security_review"})}
+        {button("Check ClamAV version and signatures",{kind:"clam_diagnostics"})}</section>}
         {page === "Security" && button("Read Defender protection and definition status", {kind: "defender_status"})}
         {page === "Settings" && (
           <>
@@ -751,7 +792,7 @@ function App() {
         )}
         {page === "About" && (
           <section>
-            <h2>OmniPack 0.2.1</h2>
+            <h2>OmniPack 0.3.0</h2>
             <p>More storage. Same data. Full control.</p>
             <p>
               Windows engineering preview · MIT license. OmniPack uses local
@@ -773,11 +814,12 @@ function App() {
             <Activity size={16} />
             <span>
               {progress
-                ? progress.stage + " · " + progress.count.toLocaleString()
+                ? progress.stage + " · " + progress.count.toLocaleString() + (progress.stage.startsWith("Batch ")?"":" · "+progress.elapsed.toFixed(1)+" s elapsed")
                 : "Operation in progress"}{" "}
             </span>
-            {!["security_scan", "export", "history","export_plan","defender_status","native_apply","native_review"].includes(busy) && (
-              <button onClick={() => invoke("cancel")}>Cancel</button>
+            {!["defender_scan","defender_history","security_review","clam_diagnostics","security_scan", "export","export_plan","defender_status","native_apply","native_review"].includes(busy) && (
+              <><button onClick={async()=>{try{await invoke("set_paused",{paused:!paused});setPaused(!paused)}catch(e){setError(String(e))}}}>{paused?"Resume":"Pause at checkpoint"}</button>
+              <button onClick={() => invoke("cancel")}>Cancel</button></>
             )}
           </div>
         )}
@@ -792,7 +834,7 @@ function App() {
             ? "Memory available " + bytes(tele.available_memory_bytes)
             : "Telemetry unavailable"}
         </span>
-        <span>v0.2.1</span>
+        <span>v0.3.0</span>
       </footer>
     </div>
   );

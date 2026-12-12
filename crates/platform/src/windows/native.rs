@@ -80,6 +80,15 @@ pub fn review_native(path: &Path) -> io::Result<FileFacts> {
     Ok(facts)
 }
 
+pub fn review_native_sha(path: &Path) -> io::Result<(FileFacts, String)> {
+    let expected = review_native(path)?;
+    let mut file = open_checked(path, path, Mode::Read)?;
+    if file_facts(&file)? != expected {
+        return Err(denied("File changed during review"));
+    }
+    Ok((expected, digest(&mut file)?))
+}
+
 fn validate_volume(file: &File, path: &Path) -> io::Result<()> {
     let mut fs = [0u16; 261];
     let mut flags = 0;
@@ -112,6 +121,11 @@ fn validate_volume(file: &File, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_AFTER_CHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn set_and_check(
     file: &mut File,
     enabled: bool,
@@ -137,6 +151,12 @@ fn set_and_check(
         )
     })?;
     file.sync_all()?;
+    #[cfg(test)]
+    if FAIL_AFTER_CHANGE.with(|flag| flag.replace(false)) {
+        return Err(io::Error::other(
+            "Simulated post-change verification failure",
+        ));
+    }
     let after = file_facts(file)?;
     let restored_sha256 = digest(file)?;
     if after.compressed != enabled
@@ -164,6 +184,16 @@ pub fn set_compression(
     path: &Path,
     enabled: bool,
     expected: &FileFacts,
+    journal: &mut File,
+) -> io::Result<Change> {
+    set_compression_verified(root, path, enabled, expected, None, journal)
+}
+pub fn set_compression_verified(
+    root: &Path,
+    path: &Path,
+    enabled: bool,
+    expected: &FileFacts,
+    expected_sha: Option<&str>,
     journal: &mut File,
 ) -> io::Result<Change> {
     let path = local_path(path)?;
@@ -210,6 +240,9 @@ pub fn set_compression(
         ));
     }
     let original = digest(&mut file)?;
+    if expected_sha.is_some_and(|v| v != original) {
+        return Err(denied("Content changed since review"));
+    }
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -227,7 +260,19 @@ pub fn set_compression(
     let event = match &outcome {
         Ok(change) => json!({"version":1,"operation":op,"event":"verified","change":change}),
         Err(error) => {
-            json!({"version":1,"operation":op,"event":"failed","error":error.to_string()})
+            let rollback = match file_facts(&file) {
+                Ok(current)
+                    if current.identity == before.identity
+                        && current.compressed != before.compressed
+                        && digest(&mut file).is_ok_and(|s| s == original) =>
+                {
+                    set_and_check(&mut file, before.compressed, &before, &original)
+                        .map(|_| "Restored previous attribute")
+                        .unwrap_or("Rollback failed")
+                }
+                _ => "No verified attribute change to reverse",
+            };
+            json!({"version":1,"operation":op,"event":"failed","error":error.to_string(),"rollback":rollback})
         }
     };
     append(journal, event).map_err(|error| {
@@ -236,4 +281,112 @@ pub fn set_compression(
         ))
     })?;
     outcome
+}
+
+/// The caller supplies a fresh, unpublished copy in a pinned destination directory.
+pub fn compress_wof_copy(file: &mut File, path: &Path) -> io::Result<(u64, u64)> {
+    validate_volume(file, path)?;
+    let before = file_facts(file)?;
+    if before.links != 1
+        || before.attributes
+            & (UNAVAILABLE
+                | FILE_ATTRIBUTE_ENCRYPTED
+                | FILE_ATTRIBUTE_SPARSE_FILE
+                | FILE_ATTRIBUTE_COMPRESSED)
+            != 0
+    {
+        return Err(denied(
+            "WOF requires a new ordinary file on a writable local NTFS volume",
+        ));
+    }
+    let info = WOF_FILE_COMPRESSION_INFO_V1 {
+        Algorithm: FILE_PROVIDER_COMPRESSION_LZX,
+        Flags: 0,
+    };
+    let rc = unsafe {
+        WofSetFileDataLocation(
+            file.as_raw_handle(),
+            WOF_PROVIDER_FILE,
+            (&info as *const WOF_FILE_COMPRESSION_INFO_V1).cast(),
+            size_of::<WOF_FILE_COMPRESSION_INFO_V1>() as u32,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::other(format!(
+            "WOF file provider unavailable: HRESULT {rc:#010x}"
+        )));
+    }
+    let (mut external, mut provider) = (0, 0);
+    let rc = unsafe {
+        WofIsExternalFile(
+            wide(path.as_os_str()).as_ptr(),
+            &mut external,
+            &mut provider,
+            null_mut(),
+            null_mut(),
+        )
+    };
+    if rc < 0 || provider != WOF_PROVIDER_FILE || external == 0 {
+        return Err(io::Error::other("WOF provider verification failed"));
+    }
+    // WOF stores compressed data in an alternate stream. Include its allocation.
+    let mut buffer = vec![0u64; 8192];
+    checked(unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            buffer.as_mut_ptr().cast(),
+            (buffer.len() * 8) as u32,
+        )
+    })?;
+    let mut offset = 0usize;
+    let mut allocated = 0u64;
+    let capacity = buffer.len() * 8;
+    loop {
+        if offset + 24 > capacity {
+            return Err(io::Error::other("Invalid stream information"));
+        }
+        let ptr = unsafe { buffer.as_ptr().cast::<u8>().add(offset) };
+        let next = unsafe { ptr.cast::<u32>().read_unaligned() } as usize;
+        let allocation = unsafe { ptr.add(16).cast::<i64>().read_unaligned() };
+        allocated = allocated
+            .checked_add(u64::try_from(allocation).map_err(io::Error::other)?)
+            .ok_or_else(|| io::Error::other("Allocation overflow"))?;
+        if next == 0 {
+            break;
+        }
+        if next < 24 {
+            return Err(io::Error::other("Invalid stream record"));
+        }
+        offset += next;
+    }
+    Ok((before.allocated_bytes, allocated))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Changes the NTFS compression attribute of one disposable text fixture"]
+fn rolls_back_after_driver_success_and_verification_error() {
+    let base = std::env::var_os("OMNIPACK_TEST_DIR").expect("Set a disposable NTFS test directory");
+    let dir = tempfile::tempdir_in(base).unwrap();
+    let file = dir.path().join("rollback.txt");
+    std::fs::write(&file, vec![b'A'; 2 << 20]).unwrap();
+    let (before, sha) = review_native_sha(&file).unwrap();
+    assert!(!before.compressed);
+    let log = dir.path().join("change.jsonl");
+    let mut journal = File::create_new(&log).unwrap();
+    FAIL_AFTER_CHANGE.with(|flag| flag.set(true));
+    let error =
+        set_compression_verified(dir.path(), &file, true, &before, Some(&sha), &mut journal)
+            .unwrap_err();
+    assert!(error.to_string().contains("Simulated post-change"));
+    drop(journal);
+    let (after, check) = review_native_sha(&file).unwrap();
+    assert_eq!(sha, check);
+    assert_eq!(before.identity, after.identity);
+    assert_eq!(before.compressed, after.compressed);
+    let events = std::fs::read_to_string(log).unwrap();
+    let last: Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
+    assert_eq!(last["event"], "failed");
+    assert_eq!(last["rollback"], "Restored previous attribute");
 }

@@ -15,8 +15,8 @@ use std::{
 };
 
 const MAX_ENTRIES: usize = 50_000;
-const MAX_VISITS: usize = 250_000;
-const MAX_PATH_BYTES: usize = 32 << 20;
+
+const MAX_PATH_BYTES: usize = 16 << 20;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub path: PathBuf,
@@ -25,10 +25,27 @@ pub struct Entry {
     pub eligible: bool,
     pub cleanup_review: bool,
 }
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Coverage {
+    pub path: PathBuf,
+    pub state: String,
+    pub files: usize,
+    pub logical: u64,
+    pub allocated: u64,
+    pub errors: u64,
+    pub excluded: u64,
+    pub repeated: u64,
+    pub seconds: f64,
+}
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Scan {
     pub roots: Vec<PathBuf>,
     pub entries: Vec<Entry>,
+    pub files: usize,
+    pub cleanup: usize,
+    pub coverage: Vec<Coverage>,
+    #[serde(skip)]
+    pub index: Option<crate::index::Index>,
     pub categories: BTreeMap<String, u64>,
     pub logical_bytes: u64,
     pub allocated_bytes: u64,
@@ -73,15 +90,18 @@ impl Scan {
 }
 struct Walk<'a> {
     result: Scan,
-    seen: HashSet<(u32, u64)>,
+    db: rusqlite::Connection,
     directories: HashSet<PathBuf>,
-    path_bytes: usize,
+    preview_bytes: usize,
+    preview_limit: usize,
     stop: &'a AtomicBool,
     progress: Progress<'a>,
 }
 impl Walk<'_> {
     fn dir(&mut self, path: &Path, depth: usize) -> Result<()> {
-        checkpoint(self.stop)?;
+        if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
         if depth > 96 {
             self.result.error(path, "Depth limit reached");
             return Ok(());
@@ -104,13 +124,14 @@ impl Walk<'_> {
                 return Ok(());
             }
         };
+        let before = (
+            self.result.logical_bytes,
+            self.result.allocated_bytes,
+            self.result.files,
+        );
         for item in dirs {
-            checkpoint(self.stop)?;
-            if self.result.entries.len() >= MAX_ENTRIES
-                || self.result.visited >= MAX_VISITS
-                || self.path_bytes >= MAX_PATH_BYTES
-            {
-                self.result.truncated = true;
+            crate::control::wait(self.stop);
+            if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
             self.result.visited += 1;
@@ -151,13 +172,6 @@ impl Walk<'_> {
                     continue;
                 }
             };
-            if !self
-                .seen
-                .insert((facts.identity.volume_serial, facts.identity.file_index))
-            {
-                self.result.skipped_links += 1;
-                continue;
-            }
             let cat = category(&p);
             let stale = md
                 .modified()
@@ -171,39 +185,78 @@ impl Walk<'_> {
                 && facts.links == 1
                 && !sparse_or_encrypted
                 && !cleanup_review;
-            self.result.logical_bytes += facts.logical_bytes;
-            self.result.allocated_bytes += facts.allocated_bytes;
-            *self.result.categories.entry(cat.to_string()).or_default() += facts.logical_bytes;
-            self.path_bytes += p.as_os_str().len() * 2;
-            self.result.entries.push(Entry {
+            if p.to_str().is_none() {
+                self.result
+                    .error(&p, "Path cannot be represented as Unicode");
+                continue;
+            }
+            let entry = Entry {
                 path: p,
-                category: cat.to_string(),
+                category: cat.to_owned(),
                 facts,
                 eligible,
                 cleanup_review,
-            });
-            (self.progress)("Files indexed", self.result.entries.len() as u64);
+            };
+            if !crate::index::Index::add(&self.db, &entry)? {
+                self.result.skipped_links += 1;
+                continue;
+            }
+            self.result.logical_bytes += entry.facts.logical_bytes;
+            self.result.allocated_bytes += entry.facts.allocated_bytes;
+            self.result.files += 1;
+            self.result.cleanup += usize::from(cleanup_review);
+            *self.result.categories.entry(cat.to_owned()).or_default() += entry.facts.logical_bytes;
+            if self.result.entries.len() < self.preview_limit && self.preview_bytes < MAX_PATH_BYTES
+            {
+                self.preview_bytes +=
+                    entry.path.as_os_str().len() * 2 + std::mem::size_of::<Entry>();
+                self.result.entries.push(entry);
+            }
+            (self.progress)("Files indexed", self.result.files as u64);
         }
+        let parent = if depth == 0 {
+            None
+        } else {
+            path.parent().and_then(Path::to_str)
+        };
+        self.db.execute(
+            "INSERT INTO folder VALUES(?,?,?,?,?)",
+            rusqlite::params![
+                path.to_str(),
+                parent,
+                self.result.logical_bytes - before.0,
+                self.result.allocated_bytes - before.1,
+                self.result.files - before.2
+            ],
+        )?;
         Ok(())
     }
 }
 pub fn scan(roots: &[PathBuf], stop: &AtomicBool, progress: Progress<'_>) -> Result<Scan> {
+    indexed_scan(roots, stop, progress, MAX_ENTRIES)
+}
+pub fn indexed_scan(
+    roots: &[PathBuf],
+    stop: &AtomicBool,
+    progress: Progress<'_>,
+    preview: usize,
+) -> Result<Scan> {
     ensure!(
         !roots.is_empty() && roots.len() <= 32,
         "Select between one and 32 local scopes"
     );
-    let mut scopes = Vec::new();
-    for path in roots {
-        let d = paths::Directory::open(path)?;
-        if !scopes.contains(&d.path) {
-            scopes.push(d.path);
-        }
-    }
+    let mut scopes = roots
+        .iter()
+        .map(|p| paths::absolute(p))
+        .collect::<Result<Vec<_>>>()?;
     scopes.sort();
+    scopes.dedup();
+    let (index, db) = crate::index::Index::create()?;
     let mut w = Walk {
-        seen: HashSet::new(),
+        db,
         directories: HashSet::new(),
-        path_bytes: 0,
+        preview_bytes: 0,
+        preview_limit: preview.min(MAX_ENTRIES),
         stop,
         progress,
         result: Scan {
@@ -218,14 +271,60 @@ pub fn scan(roots: &[PathBuf], stop: &AtomicBool, progress: Progress<'_>) -> Res
             errors: vec![],
             truncated: false,
             visited: 0,
+            files: 0,
+            cleanup: 0,
+            coverage: vec![],
+            index: None,
         },
     };
     for scope in scopes {
-        if !w.directories.iter().any(|prev| scope.starts_with(prev)) {
+        let start = Instant::now();
+        let before = (
+            w.result.files,
+            w.result.logical_bytes,
+            w.result.allocated_bytes,
+            w.result.inaccessible,
+            w.result.skipped_protected,
+            w.result.skipped_links,
+        );
+        let state = if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            "Not started after cancellation"
+        } else if w.directories.iter().any(|prev| scope.starts_with(prev)) {
+            "Included in parent scope"
+        } else if omnipack_platform::excluded(&scope) {
+            w.result.skipped_protected += 1;
+            "Excluded"
+        } else {
+            (w.progress)(
+                &format!("Scanning {}", scope.display()),
+                w.result.files as u64,
+            );
             w.dir(&scope, 0)?;
-            w.directories.insert(scope);
-        }
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                "Cancelled"
+            } else if w.result.inaccessible > before.3 {
+                w.directories.insert(scope.clone());
+                "Partial: access or traversal errors"
+            } else {
+                w.directories.insert(scope.clone());
+                "Complete"
+            }
+        };
+        w.result.truncated |= state.starts_with("Partial") || state.contains("ancel");
+        w.result.coverage.push(Coverage {
+            path: scope,
+            state: state.to_owned(),
+            files: w.result.files - before.0,
+            logical: w.result.logical_bytes - before.1,
+            allocated: w.result.allocated_bytes - before.2,
+            errors: w.result.inaccessible - before.3,
+            excluded: w.result.skipped_protected - before.4,
+            repeated: w.result.skipped_links - before.5,
+            seconds: start.elapsed().as_secs_f64(),
+        });
     }
+    crate::index::Index::finish(w.db, &w.result)?;
+    w.result.index = Some(index);
     Ok(w.result)
 }
 
@@ -250,21 +349,25 @@ pub fn duplicates(
     stop: &AtomicBool,
     progress: Progress<'_>,
 ) -> Result<DuplicateReport> {
-    let mut sizes: BTreeMap<u64, Vec<&Entry>> = BTreeMap::new();
-    for e in &scan.entries {
-        if e.eligible && e.facts.logical_bytes > 0 {
-            sizes.entry(e.facts.logical_bytes).or_default().push(e);
-        }
-    }
-    let mut groups = vec![];
-    let mut errors = vec![];
+    let db = scan
+        .index
+        .as_ref()
+        .context("Missing scan catalog")?
+        .open()?;
+    db.execute_batch("PRAGMA temp_store=FILE; PRAGMA cache_size=-2048; CREATE TEMP TABLE hashes(size INTEGER, hash TEXT, path TEXT); BEGIN")?;
+    let mut errors = Vec::new();
     let mut failed = 0;
-    for (size, entries) in sizes.into_iter().filter(|(_, e)| e.len() > 1) {
-        let mut hashes: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-        for e in entries {
+    {
+        let mut query=db.prepare("SELECT detail FROM file_entry WHERE archive_eligible AND logical_bytes IN
+            (SELECT logical_bytes FROM file_entry WHERE archive_eligible AND logical_bytes>0 GROUP BY logical_bytes HAVING COUNT(*)>1)")?;
+        let mut rows = query.query([])?;
+        let mut save = db.prepare("INSERT INTO hashes VALUES(?,?,?)")?;
+        while let Some(row) = rows.next()? {
             checkpoint(stop)?;
+            let entry: Entry = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            let size = entry.facts.logical_bytes;
             let hash = (|| -> Result<String> {
-                let mut f = current(e, scope_for(&scan.roots, &e.path)?)?;
+                let mut f = current(&entry, scope_for(&scan.roots, &entry.path)?)?;
                 let (n, h) = archive::transfer(
                     &mut f,
                     &mut io::sink(),
@@ -277,25 +380,44 @@ pub fn duplicates(
                 Ok(hex::encode(h))
             })();
             match hash {
-                Ok(h) => hashes.entry(h).or_default().push(e.path.clone()),
-                Err(err) => {
+                Ok(h) => {
+                    save.execute(rusqlite::params![size, h, entry.path.to_str()])?;
+                }
+                Err(e) => {
                     failed += 1;
                     if errors.len() < 32 {
-                        errors.push(format!("{}: {err}", e.path.display()));
+                        errors.push(format!("{}: {e}", entry.path.display()));
                     }
                 }
             }
         }
-        groups.extend(
-            hashes
-                .into_iter()
-                .filter(|(_, p)| p.len() > 1)
-                .map(|(sha256, paths)| DuplicateGroup {
-                    sha256,
-                    logical_bytes_each: size,
-                    paths,
-                }),
+    }
+    db.execute_batch("CREATE INDEX temp.hash_groups ON hashes(size,hash); COMMIT;")?;
+    let mut stmt=db.prepare("SELECT size,hash,path FROM hashes JOIN (SELECT size,hash FROM hashes GROUP BY size,hash HAVING count(*)>1) USING(size,hash) ORDER BY size,hash,path")?;
+    let mut rows = stmt.query([])?;
+    let mut groups: Vec<DuplicateGroup> = Vec::new();
+    let mut memory = 0usize;
+    while let Some(row) = rows.next()? {
+        checkpoint(stop)?;
+        let size: u64 = row.get(0)?;
+        let hash: String = row.get(1)?;
+        let path: String = row.get(2)?;
+        memory += path.len() * 2 + 256;
+        ensure!(
+            memory <= MAX_PATH_BYTES,
+            "Duplicate review exceeds the memory budget. Select a smaller folder."
         );
+        if groups
+            .last()
+            .is_none_or(|g| g.sha256 != hash || g.logical_bytes_each != size)
+        {
+            groups.push(DuplicateGroup {
+                sha256: hash,
+                logical_bytes_each: size,
+                paths: vec![],
+            });
+        }
+        groups.last_mut().unwrap().paths.push(path.into());
     }
     checkpoint(stop)?;
     Ok(DuplicateReport {
@@ -440,13 +562,8 @@ pub fn plan(scan: &Scan, stop: &AtomicBool, progress: Progress<'_>) -> Result<Pl
         roots: scan.roots.clone(),
         candidates: vec![],
         duplicate_review,
-        cleanup_review: scan
-            .entries
-            .iter()
-            .filter(|e| e.cleanup_review)
-            .map(|e| e.path.clone())
-            .collect(),
-        scanned: scan.entries.len(),
+        cleanup_review: vec![],
+        scanned: scan.files,
         skipped: 0,
         errors: vec![],
         truncated: scan.truncated,
@@ -454,28 +571,44 @@ pub fn plan(scan: &Scan, stop: &AtomicBool, progress: Progress<'_>) -> Result<Pl
         estimated_seconds: 0.,
         actual_reclaimed_bytes: 0,
     };
-    for entry in &scan.entries {
-        checkpoint(stop)?;
-        if duplicate_paths.contains(&entry.path) {
-            p.skipped += 1;
-            continue;
-        }
-        match estimate(entry, scope_for(&p.roots, &entry.path)?, stop, progress) {
-            Ok(Some(c)) => {
-                p.estimated_archive_reduction +=
-                    entry.facts.logical_bytes - c.estimated_archive_bytes;
-                p.estimated_seconds += c.estimated_seconds;
-                p.candidates.push(c);
-            }
-            Ok(None) => p.skipped += 1,
-            Err(err) => {
+    let mut budget = 0usize;
+    scan.index
+        .as_ref()
+        .context("Missing scan catalog")?
+        .each(|entry| {
+            checkpoint(stop)?;
+            if budget > MAX_PATH_BYTES || p.candidates.len() >= MAX_ENTRIES {
+                p.truncated = true;
                 p.skipped += 1;
-                if p.errors.len() < 32 {
-                    p.errors.push(format!("{}: {err}", entry.path.display()));
+                return Ok(());
+            }
+            if entry.cleanup_review {
+                budget += entry.path.as_os_str().len() * 2 + 64;
+                p.cleanup_review.push(entry.path.clone());
+            }
+            if duplicate_paths.contains(&entry.path) {
+                p.skipped += 1;
+                return Ok(());
+            }
+            match estimate(&entry, scope_for(&p.roots, &entry.path)?, stop, progress) {
+                Ok(Some(c)) => {
+                    p.estimated_archive_reduction +=
+                        entry.facts.logical_bytes - c.estimated_archive_bytes;
+                    p.estimated_seconds += c.estimated_seconds;
+                    budget +=
+                        entry.path.as_os_str().len() * 2 + std::mem::size_of::<Candidate>() + 256;
+                    p.candidates.push(c);
+                }
+                Ok(None) => p.skipped += 1,
+                Err(err) => {
+                    p.skipped += 1;
+                    if p.errors.len() < 32 {
+                        p.errors.push(format!("{}: {err}", entry.path.display()));
+                    }
                 }
             }
-        }
-    }
+            Ok(())
+        })?;
     checkpoint(stop)?;
     Ok(p)
 }

@@ -15,9 +15,11 @@ function historyLine(item: Fields) {
   const name=typeof item.index==='number'?'File '+item.index:'File'
   switch (item.event) {
     case 'approved': return 'Approved a batch of '+number(item.files)+' files'
-    case 'started': return 'Started '+label(item.source)+' → '+label(item.archive)
-    case 'verified': return name+' verified · '+number(fields(item.proof).logical_bytes)+' original bytes'
+    case 'resumed': return 'Reopened approved batch'
+    case 'started': return name+' started '+label(item.source)+' → '+label(item.archive)
+    case 'verified': return name+' verified · '+number(fields(item.proof).logical_bytes)+' original bytes · SHA-256 '+label(fields(item.proof).original_sha256)
     case 'failed': return name+' failed · '+label(item.message)
+    case 'timing': return name+' · '+number(item.observed_seconds)+' s · estimated remaining '+number(item.remaining_seconds)+' s'
     case 'finished': return 'Batch finished · '+number(fields(item.summary).verified)+' verified, '+number(fields(item.summary).failed)+' failed'
     default: return typeof item.event==='string' ? item.event.replaceAll('_',' ') : 'Unrecognized journal entry'
   }
@@ -40,11 +42,18 @@ export function OperationResult({kind,value,open}:{kind:string,value:unknown,ope
   }
   if(kind==='apply') return <section className="result"><h2>{v.cancelled?'Batch cancelled':v.failed?'Batch finished with errors':'Batch complete'}</h2>
     <Details items={[[ 'Verified archives',number(v.verified)],['Failed files',number(v.failed)],['Disk space reclaimed',number(v.actual_reclaimed_bytes)+' bytes']]}/>
-    <p>Originals remain in place. The output folder contains the archives and batch journal.</p><OutputLocation path={label(v.directory)} open={open}/></section>
-  if(kind==='history') return <section className="result"><h2>Batch history</h2><p>{number(v.events)} recorded events. Most recent first.</p>
+    <p>Batch engine {number(v.engine_seconds)} s · profile estimate {number(v.estimated_with_profile_seconds)} s · reused {number(v.reused)} verified archives.</p><p>Originals remain in place. The output folder contains the archives and batch journal.</p><OutputLocation path={label(v.directory)} open={open}/></section>
+  if(kind==='cleanup_apply')return <section className="result"><h2>File moved to Recycle Bin</h2><p>{label(v.source)} · 0 bytes reclaimed. Restore using the Recycle Bin or this verified archive.</p><OutputLocation path={label(v.output)} open={open}/></section>
+  if(kind==='wof_copy')return <section className="result"><h2>Verified WOF copy</h2><p>{number(v.allocated_before)} → {number(v.allocated_after)} allocated bytes · originals retained · 0 bytes reclaimed.</p><OutputLocation path={label(v.output)} open={open}/></section>
+  if(kind==='exact_jpeg'||kind==='exact_flac') return <section className="result"><h2>Exact {kind==="exact_jpeg"?"JPEG":"WAV"} reconstruction verified</h2><p>{number(v.original_bytes)} original bytes · {number(v.packed_bytes)} archive bytes. File bytes and metadata matched.</p><p>{label(v.recovery)}</p><OutputLocation path={label(v.output)} open={open}/></section>
+  if(kind==='inspect_model') return <section className="result"><h2>Model header checked</h2><p>{label(v.path)}</p><Details items={[["Format",label(v.format)],["Tensors",number(v.tensors)],["Tensor bytes",number(v.tensor_bytes)],["Header bytes",number(v.header_bytes)]]}/><p>Exact .omni archival preserves model weights and metadata.</p></section>
+  if(kind==='vault')return <section className="result"><h2>Local recovery vault</h2><p>{number(v.total)} operations. Started entries have no final result recorded.</p><ol>{(Array.isArray(v.entries)?v.entries:[]).map(item=>{const r=fields(item),d=fields(r.details);return <li key={String(r.id)}><b>{label(r.kind)} · {label(r.state)}</b><p>{new Date(Number(r.started)*1000).toLocaleString()}</p>{["source","output","directory","journal","sha256","error","reversal"].map(k=>typeof d[k]==="string"?<p key={k}>{k} · <code>{String(d[k])}</code></p>:null)}</li>})}</ol></section>
+  if(kind==='history') return <section className="result"><h2>Batch history</h2><p>{number(v.events)} recorded events. Most recent first.</p>{v.incomplete===true && <p>Interrupted final event. Check the saved files before resuming.</p>}
     <ol>{(Array.isArray(v.recent)?v.recent:[]).map((item,i)=><li key={i}>{historyLine(fields(item))}</li>)}</ol></section>
-  if(kind==='security_scan') return <section className="result"><h2>Folder scan result</h2><p>{label(v.status)}</p>
+  if(kind==='security_scan'||kind==='defender_scan') return <section className="result"><h2>{kind==="defender_scan"?"System scan result":"Folder scan result"}</h2><p>{label(v.status)}</p>
     <Details items={[[ 'Scanner',v.engine==='defender'?'Microsoft Defender':'ClamAV'],['Exit code',number(v.exit_code)],['Elapsed time',number(v.elapsed_seconds)+' seconds']]}/></section>
+  if(kind==='clam_diagnostics')return <section className="result"><h2>ClamAV diagnostics</h2><p>{label(v.available?v.version_and_signatures:v.status)}</p></section>
+  if(kind==='defender_history')return <section className="result"><h2>Defender detection history</h2>{Array.isArray(v.records)&&v.records.length?v.records.map((r,i)=>{const row=fields(r);return <p key={i}>{label(row.Time)} · threat {number(row.ThreatID)} · vendor status {number(row.ThreatStatusID)} · action success {String(row.ActionSuccess)}</p>}):<p>Defender returned no detection records.</p>}</section>
   if(kind==='defender_status') return <section className="result"><h2>Microsoft Defender status</h2>
     <Details items={[[ 'Antivirus',flag(v.AntivirusEnabled)],['Real-time protection',flag(v.RealTimeProtectionEnabled)],['Defender service',flag(v.AMServiceEnabled)],
       ['Definition version',label(v.AntivirusSignatureVersion)],['Definition age',number(v.AntivirusSignatureAge)+' days'],['Definitions out of date',v.DefenderSignaturesOutOfDate===true?'Yes':v.DefenderSignaturesOutOfDate===false?'No':'Unknown']]}/></section>

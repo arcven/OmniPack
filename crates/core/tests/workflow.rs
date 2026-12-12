@@ -133,7 +133,7 @@ fn plan_roundtrip_scope_staleness_and_batch_proof() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
             .unwrap(),
-        1
+        2
     );
     assert!(omnipack_core::catalog_db::save(&snap, &db_path, &stop).is_err());
     let dup = catalog::duplicates(&snap, &stop, &mut |_, _| {}).unwrap();

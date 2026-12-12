@@ -18,6 +18,9 @@ pub struct Drive {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Telemetry {
+    pub sample_ms: f64,
+    pub disk_read_bytes: Option<u64>,
+    pub disk_write_bytes: Option<u64>,
     pub idle_100ns: u64,
     pub kernel_100ns: u64,
     pub user_100ns: u64,
@@ -27,6 +30,20 @@ pub struct Telemetry {
 }
 
 impl Telemetry {
+    pub fn disk_rates_since(&self, earlier: &Self) -> Option<(f64, f64)> {
+        let seconds = (self.sample_ms - earlier.sample_ms) / 1000.;
+        if seconds <= 0. {
+            return None;
+        }
+        Some((
+            self.disk_read_bytes?
+                .checked_sub(earlier.disk_read_bytes?)? as f64
+                / seconds,
+            self.disk_write_bytes?
+                .checked_sub(earlier.disk_write_bytes?)? as f64
+                / seconds,
+        ))
+    }
     /// Kernel time includes idle time. Two distinct samples are required.
     pub fn cpu_percent_since(&self, earlier: &Self) -> Option<f64> {
         let idle = self.idle_100ns.checked_sub(earlier.idle_100ns)?;
@@ -94,6 +111,11 @@ pub fn excluded(path: &Path) -> bool {
                         | "swapfile.sys"
                         | "hiberfil.sys"
                         | "ntuser.dat"
+                        | "easyanticheat"
+                        | "easyanticheat_eos"
+                        | "battleye"
+                        | "riot vanguard"
+                        | "faceit ac"
                         | ".ssh"
                         | ".gnupg"
                         | ".aws"
@@ -165,6 +187,21 @@ mod unavailable {
     }
     #[cfg(feature = "experimental-ntfs")]
     pub fn review_native(_: &Path) -> io::Result<FileFacts> {
+        unsupported()
+    }
+    #[cfg(feature = "experimental-ntfs")]
+    pub fn review_native_sha(_: &Path) -> io::Result<(FileFacts, String)> {
+        unsupported()
+    }
+    #[cfg(feature = "experimental-ntfs")]
+    pub fn set_compression_verified(
+        _: &Path,
+        _: &Path,
+        _: bool,
+        _: &FileFacts,
+        _: Option<&str>,
+        _: &mut File,
+    ) -> io::Result<Change> {
         unsupported()
     }
     pub fn validate_directory(_: &Path) -> io::Result<()> {

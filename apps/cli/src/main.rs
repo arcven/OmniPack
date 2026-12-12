@@ -88,7 +88,14 @@ enum Cmd {
         journal: Option<PathBuf>,
     },
     #[command(alias = "analyze")]
-    Scan(Scope),
+    Scan {
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long,default_value_t=1000,value_parser=clap::value_parser!(u32).range(1..=10000))]
+        limit: u32,
+    },
     #[command(about = "Save a new, queryable SQLite snapshot of selected folders")]
     Snapshot {
         #[command(flatten)]
@@ -98,6 +105,14 @@ enum Cmd {
     },
     Duplicates(Scope),
     CleanupPreview(Scope),
+    #[cfg(windows)]
+    Cleanup {
+        source: PathBuf,
+        #[arg(long, requires = "backup")]
+        approve: Option<String>,
+        #[arg(long, requires = "approve")]
+        backup: Option<PathBuf>,
+    },
     #[command(
         alias = "estimate",
         about = "Create a read-only sampled archive-copy plan; use --output to save"
@@ -105,6 +120,13 @@ enum Cmd {
     Plan(Scope),
     #[command(about = "Execute a reviewed plan by fingerprint into a new batch folder")]
     Apply {
+        #[arg(
+            long,
+            help = "Continue this exact journal and verify existing archives"
+        )]
+        resume: bool,
+        #[arg(long,default_value="balanced",value_parser=["quiet","balanced","maximum"])]
+        profile: String,
         plan: PathBuf,
         destination: PathBuf,
         #[arg(long, required = true)]
@@ -128,8 +150,36 @@ enum Cmd {
     Benchmark {
         source: PathBuf,
     },
+    #[cfg(all(windows, feature = "experimental-ntfs"))]
+    WofCopy {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+    ExactFlac {
+        source: PathBuf,
+        destination: PathBuf,
+        #[arg(long)]
+        tools: PathBuf,
+    },
+    ExactJpeg {
+        source: PathBuf,
+        destination: PathBuf,
+        #[arg(long)]
+        tools: PathBuf,
+    },
+    InspectModel {
+        source: PathBuf,
+    },
     SecurityStatus,
     DefenderStatus,
+    DefenderHistory,
+    ClamDiagnostics,
+    DefenderScan {
+        #[arg(value_parser=["quick","full"])]
+        mode: String,
+        #[arg(long)]
+        allow_vendor_remediation: bool,
+    },
     #[command(about = "Request a custom scan. Defender may use its existing cloud settings.")]
     SecurityScan {
         #[arg(value_parser=["defender","clamav"])]
@@ -158,12 +208,12 @@ fn run() -> Result<()> {
             journal,
         } => {
             let p = paths::absolute(&source)?;
-            let facts = omnipack_platform::review_native(&p)?;
+            let (facts, sha256) = omnipack_platform::review_native_sha(&p)?;
             ensure!(
                 facts.compressed != (action == "compress"),
                 "File is already in the requested state"
             );
-            let review = json!({"action":action,"source":p,"identity":facts,"effects":"Change NTFS compression in place and verify the default data stream"});
+            let review = json!({"action":action,"source":p,"identity":facts,"sha256":sha256,"effects":"Change NTFS compression in place and verify the default data stream"});
             let fingerprint = jobs::fingerprint(&review)?;
             if let Some(id) = approve {
                 ensure!(
@@ -175,11 +225,12 @@ fn run() -> Result<()> {
                     .append(true)
                     .create_new(true)
                     .open(j)?;
-                let result = omnipack_platform::set_compression(
+                let result = omnipack_platform::set_compression_verified(
                     p.parent().context("Missing parent")?,
                     &p,
                     action == "compress",
                     &facts,
+                    Some(&sha256),
                     &mut f,
                 )?;
                 drop(pin);
@@ -193,42 +244,86 @@ fn run() -> Result<()> {
             let a = omnipack_platform::telemetry()?;
             std::thread::sleep(Duration::from_millis(250));
             let b = omnipack_platform::telemetry()?;
-            json!({"cpu_percent":b.cpu_percent_since(&a),"sample":b})
+            let rates = b.disk_rates_since(&a);
+            json!({"cpu_percent":b.cpu_percent_since(&a),"disk_read_bytes_per_second":rates.map(|r|r.0),"disk_write_bytes_per_second":rates.map(|r|r.1),"sample":b})
         }
-        Cmd::Scan(s) => json!(catalog::scan(&s.get()?, &stop, &mut progress)?),
+        Cmd::Scan {
+            scope,
+            offset,
+            limit,
+        } => {
+            let mut scan = catalog::indexed_scan(&scope.get()?, &stop, &mut progress, 0)?;
+            scan.entries = scan
+                .index
+                .as_ref()
+                .context("Missing scan index")?
+                .page(offset, limit as usize, "", false)?
+                .1;
+            let mut report = json!(scan);
+            report["offset"] = json!(offset);
+            report["page_size"] = json!(limit);
+            report
+        }
         Cmd::Snapshot { scope, destination } => {
-            let scan = catalog::scan(&scope.get()?, &stop, &mut progress)?;
+            let scan = catalog::indexed_scan(&scope.get()?, &stop, &mut progress, 0)?;
             omnipack_core::catalog_db::save(&scan, &destination, &stop)?;
-            json!({"catalog":destination,"files":scan.entries.len(),"partial":scan.truncated})
+            json!({"catalog":destination,"files":scan.files,"partial":scan.truncated,"coverage":scan.coverage})
         }
         Cmd::Duplicates(s) => {
-            let v = catalog::scan(&s.get()?, &stop, &mut progress)?;
+            let v = catalog::indexed_scan(&s.get()?, &stop, &mut progress, 0)?;
             json!(catalog::duplicates(&v, &stop, &mut progress)?)
         }
+        #[cfg(windows)]
+        Cmd::Cleanup {
+            source,
+            approve,
+            backup,
+        } => match approve {
+            Some(id) => omnipack_core::cleanup::recycle(
+                &source,
+                &id,
+                &backup.context("Choose a recovery destination")?,
+                &stop,
+                &mut progress,
+            )?,
+            None => omnipack_core::cleanup::review(&source, &stop, &mut progress)?,
+        },
         Cmd::CleanupPreview(s) => {
-            let v = catalog::scan(&s.get()?, &stop, &mut progress)?;
-            json!({"review_only":true,"scope_truncated":v.truncated,"inaccessible":v.inaccessible,"rule":"Temporary-file extension and last modification at least 30 days ago","candidates":v.entries.iter().filter(|e|e.cleanup_review).collect::<Vec<_>>()})
+            let v = catalog::indexed_scan(&s.get()?, &stop, &mut progress, 0)?;
+            let (total, candidates) = v
+                .index
+                .as_ref()
+                .context("Missing catalog")?
+                .page(0, 1000, "", true)?;
+            json!({"review_only":true,"scope_truncated":v.truncated,"total":total,"page_size":1000,"inaccessible":v.inaccessible,"rule":"Temporary-file extension and last modification at least 30 days ago","candidates":candidates})
         }
         Cmd::Plan(s) => {
-            let v = catalog::scan(&s.get()?, &stop, &mut progress)?;
+            let v = catalog::indexed_scan(&s.get()?, &stop, &mut progress, 0)?;
             let p = catalog::plan(&v, &stop, &mut progress)?;
             eprintln!("Approval fingerprint: {}", jobs::plan_id(&p)?);
             json!(p)
         }
         Cmd::Apply {
+            resume,
+            profile,
             plan,
             destination,
             approve,
             roots,
         } => {
-            let batch = jobs::execute(
-                &jobs::load_plan(&plan)?,
-                &approve,
-                &roots,
-                &destination,
-                &stop,
-                &mut progress,
-            )?;
+            let profile = serde_json::from_value(json!(profile))?;
+            let batch =
+                omnipack_core::control::run(profile, Arc::new(AtomicBool::new(false)), || {
+                    jobs::execute_reviewed(
+                        &jobs::load_plan(&plan)?,
+                        &approve,
+                        &roots,
+                        &destination,
+                        &stop,
+                        &mut progress,
+                        resume,
+                    )
+                })?;
             let v = json!(batch);
             if batch.failed > 0 || batch.cancelled {
                 if let Some(p) = &cli.output {
@@ -263,6 +358,42 @@ fn run() -> Result<()> {
         )?),
         Cmd::Verify { archive } => json!(archive::recover(&archive, None, &stop, &mut progress)?),
         Cmd::Benchmark { source } => jobs::benchmark(&source, &stop)?,
+        #[cfg(all(windows, feature = "experimental-ntfs"))]
+        Cmd::WofCopy {
+            source,
+            destination,
+        } => jobs::wof_copy(&source, &destination, &stop, &mut progress)?,
+        Cmd::ExactFlac {
+            source,
+            destination,
+            tools,
+        } => omnipack_core::media::exact(
+            omnipack_core::media::Format::Wave,
+            &source,
+            &destination,
+            &tools,
+            &stop,
+            &mut progress,
+        )?,
+        Cmd::ExactJpeg {
+            source,
+            destination,
+            tools,
+        } => omnipack_core::media::exact(
+            omnipack_core::media::Format::Jpeg,
+            &source,
+            &destination,
+            &tools,
+            &stop,
+            &mut progress,
+        )?,
+        Cmd::InspectModel { source } => omnipack_core::models::inspect(&source)?,
+        Cmd::DefenderHistory => security::detection_history()?,
+        Cmd::ClamDiagnostics => security::clam_diagnostics()?,
+        Cmd::DefenderScan {
+            mode,
+            allow_vendor_remediation,
+        } => security::system_scan(&mode, allow_vendor_remediation, &mut progress)?,
         Cmd::SecurityStatus => security::status(),
         Cmd::DefenderStatus => security::defender_details()?,
         Cmd::SecurityScan { engine, scope } => security::scan(&engine, &scope)?,

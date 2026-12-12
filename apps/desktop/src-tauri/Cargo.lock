@@ -2528,7 +2528,7 @@ dependencies = [
 
 [[package]]
 name = "omnipack-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "fs2",
@@ -2546,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "omnipack-desktop"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "omnipack-core",
@@ -2560,8 +2560,9 @@ dependencies = [
 
 [[package]]
 name = "omnipack-platform"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
+ "cc",
  "serde",
  "serde_json",
  "sha2 0.10.9",

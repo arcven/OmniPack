@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 draft
+
+- Replaced the shared 50,000-file scan cutoff with a disk-backed catalog, root-level coverage and an accessible folder allocation map.
+- Added disk rates, profile-aware estimates, checkpoint controls, saved plans, verified reuse and a local recovery vault.
+- Added per-file Recycle Bin approval with verified backup, tested NTFS rollback and introduced a read-mostly WOF copy.
+- Added model header checks, optional exact JPEG and WAV workflows, pixel-preserving PNG recompression and media track inspection.
+- Added Defender history, confirmation for quick and full scans, and ClamAV diagnostics. See the [release gates](DEVELOPMENT_STATUS.md).
+
 ## 0.2.1 engineering preview
 
 - Added per-file replacement approval, measured size comparison, stale-source checks and verified writes. Gzip replacement requires the original folder and a new archive name.

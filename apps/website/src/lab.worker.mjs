@@ -1,6 +1,6 @@
 import { MAX_INPUT, runRoundTrip } from './codec.mjs'
 import { streamRoundTrip } from './disk.mjs'
-import { mediaCopy } from './media.mjs'
+import { mediaCopy,inspectMedia } from './media.mjs'
 
 self.onmessage = async ({data:{file, mode, directory}}) => {
   let last = -Infinity
@@ -13,6 +13,7 @@ self.onmessage = async ({data:{file, mode, directory}}) => {
     }
   }
   try {
+    if(mode==='inspect'){self.postMessage({type:'inspected',...await inspectMedia(file)});return}
     if (mode === 'media') {
       if (/\.jpe?g$/i.test(file.name) && (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined' ||
           typeof OffscreenCanvas.prototype.convertToBlob !== 'function')) {

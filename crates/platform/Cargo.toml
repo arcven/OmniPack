@@ -1,6 +1,6 @@
 [package]
 name = "omnipack-platform"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 
@@ -13,10 +13,13 @@ serde = { version = "1", features = ["derive"] }
 [target.'cfg(windows)'.dependencies]
 serde_json = "1"
 sha2 = "0.10"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Performance", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 junction = "1"
+
+[build-dependencies]
+cc="1"

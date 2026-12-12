@@ -27,6 +27,7 @@ await new Promise(done=>listener.listen(0,'127.0.0.1',done))
 const port=listener.address().port
 await new Promise(done=>listener.close(done))
 const app=spawn(executable,[],{windowsHide:true,env:{...process.env,
+  OMNIPACK_TEST_PROFILE:testing,
   WEBVIEW2_USER_DATA_FOLDER:join(testing,'webview'),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-address=127.0.0.1 --remote-debugging-port='+port}})
 let ws
@@ -45,7 +46,7 @@ try{
   ws.onmessage=e=>{const m=JSON.parse(e.data);if(waiting.has(m.id)){waiting.get(m.id)(m);waiting.delete(m.id)}}
   const command=(method,params={})=>new Promise((done,fail)=>{const id=++serial;const timer=setTimeout(()=>fail(Error(method+' timed out')),20000);waiting.set(id,m=>{clearTimeout(timer);m.error?fail(Error(m.error.message)):done(m.result)});ws.send(JSON.stringify({id,method,params}))})
   async function evalJs(expression){const v=await command('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(v.exceptionDetails)throw Error(v.exceptionDetails.exception?.description||v.exceptionDetails.text);return v.result.value}
-  async function until(test){for(let i=0;i<160;i++){if(await evalJs(test))return;await sleep(175)}throw Error('Missing expected app state: '+test)}
+  async function until(test){for(let i=0;i<160;i++){if(await evalJs(test))return;await sleep(175)}throw Error('Missing expected app state: '+test+' '+await evalJs('JSON.stringify([document.activeElement?.outerHTML?.slice(0,200),document.querySelector("[role=alert]")?.textContent,document.querySelector("section nav")?.outerHTML,document.querySelector("main")?.innerText.slice(-500)])'))}
   const click=label=>evalJs('Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==='+JSON.stringify(label)+').click()')
   const choose=async path=>{
     await run('python',[fileURLToPath(new URL('./choose.py',import.meta.url)),String(app.pid),path],{windowsHide:true,timeout:40000})
@@ -61,10 +62,28 @@ try{
   await choose(input)
   await until('document.querySelector("h1")?.textContent==="Storage Analyzer" && document.querySelectorAll("tbody tr").length===5')
   assert.equal(await evalJs('document.querySelector(".metric strong").textContent'),'5')
+  await until('Boolean(document.querySelector(".allocation-map button"))')
+  assert.ok(await evalJs('document.querySelector("main").innerText.includes('+JSON.stringify(input)+')'))
+  await evalJs('document.querySelector(".allocation-map button").focus()')
+  for(const type of ['keyDown','keyUp'])await command('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:type==='keyDown'?'\r':''})
+  await until('document.querySelectorAll("nav[aria-label^=Folder] button").length===2')
+  await until('document.querySelector(".allocation-map span")?.textContent==="Files in this folder"')
+  await click('All selected roots')
+  await until('document.querySelectorAll("nav[aria-label^=Folder] button").length===1')
   if(process.env.OMNIPACK_DESKTOP_SCREENSHOT){
     const snap=await command('Page.captureScreenshot',{format:'png'})
     await writeFile(process.env.OMNIPACK_DESKTOP_SCREENSHOT,Buffer.from(snap.data,'base64'))
   }
+  const pickFile=async path=>{
+    const child=relative(testing,path)
+    assert.ok(child && !child.startsWith('..') && !isAbsolute(child))
+    await run('python',[fileURLToPath(new URL('./choose.py',import.meta.url)),String(app.pid),path],{windowsHide:true,timeout:40000})
+  }
+  const snapshot=join(testing,'scan.omnicatalog')
+  await click('Save SQLite catalog');await pickFile(snapshot)
+  await until('document.querySelector("[role=status] .output-location code")?.textContent==='+JSON.stringify(snapshot))
+  const checkDb = "import sqlite3, sys; db=sqlite3.connect(sys.argv[1]); assert db.execute('PRAGMA user_version').fetchone()==(2,); assert db.execute('SELECT COUNT(*) FROM file_entry').fetchone()==(5,); assert db.execute('SELECT sum(allocated_bytes) FROM file_entry').fetchone()==db.execute('SELECT allocated_bytes FROM scan_session').fetchone()"
+  await run('python',['-c',checkDb,snapshot],{windowsHide:true})
   await click('Duplicate Files');await click('Find exact duplicate groups')
   await until('document.body.innerText.includes("1 matching groups")')
   await click('Optimization Plans');await click('Build archive plan')
@@ -79,13 +98,23 @@ try{
   assert.ok((await evalJs('document.querySelector(".result .output-location code").textContent')).startsWith(out))
   assert.equal(await evalJs('document.querySelector("pre")===null'),true)
   const batchDir=await evalJs('document.querySelector(".result .output-location code").textContent')
-  const pickFile=async path=>{
-    const child=relative(testing,path)
-    assert.ok(child && !child.startsWith('..') && !isAbsolute(child))
-    await run('python',[fileURLToPath(new URL('./choose.py',import.meta.url)),String(app.pid),path],{windowsHide:true,timeout:40000})
-  }
+  const batchReport=join(testing,'batch-report.json')
+  await click('Export report as JSON');await pickFile(batchReport)
+  await until('document.querySelector("[role=status] .output-location code")?.textContent==='+JSON.stringify(batchReport))
+  const exported=JSON.parse(await readFile(batchReport,'utf8'))
+  assert.equal(exported.verified,2)
+  assert.equal(exported.directory,batchDir)
+  await click('Load an interrupted batch plan');await pickFile(join(batchDir,'approved-plan.json'))
+  await until('document.querySelector(".approval")?.textContent.includes("resuming")')
+  assert.equal(await evalJs('document.querySelector(".approval input").checked'),false)
+  await evalJs('document.querySelector(".approval input").click()')
+  await click('Choose destination and run');await choose(out)
+  await until('document.querySelector(".result")?.textContent.includes("reused 2 verified archives")')
   await click('Operation History');await click('Open batch journal');await pickFile(join(batchDir,'journal.jsonl'))
   await until('document.querySelector(".result ol")?.textContent.includes("2 verified, 0 failed")')
+  await click('Open local recovery vault')
+  await until('document.querySelector(".result h2")?.textContent==="Local recovery vault"')
+  assert.ok(await evalJs('document.querySelector(".result").textContent.includes('+JSON.stringify(batchDir)+')'))
   await click('Benchmark Laboratory');await click('Benchmark a file');await pickFile(join(input,'sensor-notes.txt'))
   await until('document.querySelectorAll("main tbody tr").length===4')
   await click('Smart Cleanup');await until('document.body.textContent.includes("No matching files")')
@@ -129,7 +158,7 @@ try{
   } finally {await inspected.close()}
   await click('Settings');await evalJs('document.querySelector("main select").value="light";document.querySelector("main select").dispatchEvent(new Event("change",{bubbles:true}))')
   await until('document.documentElement.dataset.theme==="light"')
-  console.log('Packaged desktop passed scan, duplicates, batch, history, benchmarks, archive saving and recovery, JPEG and gzip replacement, and settings.')
+  console.log('Packaged desktop passed path confirmation, scan, keyboard navigation, SQLite and JSON exports, duplicates, batch resume, history, benchmarks, archive saving and recovery, JPEG and gzip replacement, and settings.')
 }finally{
   ws?.close();if(app.exitCode===null)app.kill()
   await sleep(1200)

@@ -1,6 +1,6 @@
 [package]
 name = "omnipack-desktop"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 build = "build.rs"
@@ -15,7 +15,7 @@ anyhow="1"
 [build-dependencies]
 tauri-build = {version="2", features = [] }
 [features]
-experimental-ntfs = ["omnipack-platform/experimental-ntfs"]
+experimental-ntfs = ["omnipack-platform/experimental-ntfs", "omnipack-core/experimental-ntfs"]
 custom-protocol = ["tauri/custom-protocol"]
 [profile.dev]
 debug=0

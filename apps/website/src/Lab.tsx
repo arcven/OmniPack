@@ -8,11 +8,11 @@ import type { ChosenHandle, PickerWindow } from './replacement'
 
 type Mode = 'archive' | 'media'
 type Output = { packed:string, restored?:string, size:number, hash?:string, ms:number, keptOriginal?:boolean }
-type Update = {type:'progress', phase:string, done:number} | {type:'error', message:string} | {type:'page-jpeg'} |
+type Update = {type:'inspected',format:string,tracks:string[]}|{type:'progress', phase:string, done:number} | {type:'error', message:string} | {type:'page-jpeg'} |
   {type:'verified', packed:Blob, restored:Blob, originalHash:string, totalMs:number} |
   {type:'media', packed:Blob, keptOriginal:boolean, totalMs:number}
 const supported = Boolean(globalThis.crypto?.subtle && typeof Worker === 'function' && typeof CompressionStream === 'function' && typeof DecompressionStream === 'function')
-const mediaName = (file: File | null) => !!file && /\.(jpe?g|mp4|webm|mov)$/i.test(file.name)
+const mediaName = (file: File | null) => !!file && /\.(jpe?g|png|mp4|webm|mov)$/i.test(file.name)
 type Scratch = Awaited<ReturnType<typeof prepareScratch>>
 
 export function Lab() {
@@ -22,6 +22,7 @@ export function Lab() {
   const [done,setDone] = useState(0)
   const [error,setError] = useState('')
   const [running,setRunning] = useState(false)
+  const [inspection,setInspection]=useState<{format:string,tracks:string[]}>();
   const [result,setResult] = useState<Output | null>(null)
   const [review,setReview] = useState(false)
   const [writing,setWriting] = useState(false)
@@ -61,7 +62,7 @@ export function Lab() {
   }
   function select(next:File|null, handle:ChosenHandle|null=null) {
     if (writingNow.current) return
-    reset(); original.current=handle; setFile(next); setMode(mediaName(next) ? 'media' : 'archive')
+    reset(); setInspection(undefined); original.current=handle; setFile(next); setMode(mediaName(next) ? 'media' : 'archive')
   }
   const pickers = window as PickerWindow
   async function choose() {
@@ -107,19 +108,19 @@ export function Lab() {
       if (id === job.current) select(new File([s.data],s.file))
     } catch {if (id === job.current) setError('The sample could not be loaded.')}
   }
-  async function run() {
+  async function run(inspect=false) {
     if (!file || running || writingNow.current || !supported) return
-    reset(); setRunning(true); setPhase('Preparing local storage')
+    reset();setInspection(undefined); setRunning(true); setPhase('Preparing local storage')
     const id=job.current
     try {
       let temp:Scratch|null = null
-      if ((file.size > 8*1024*1024 && mode === 'archive') || (mode === 'media' && !/\.jpe?g$/i.test(file.name))) {
+      if (!inspect && ((file.size > 8*1024*1024 && mode === 'archive') || (mode === 'media' && !/\.(jpe?g|png)$/i.test(file.name)))) {
         try {temp = await prepareScratch()}
         catch { /* A standalone HTML file can use browser-managed Blob storage. */ }
       }
       if (id !== job.current) {void temp?.dispose(); return}
       scratch.current=temp
-      const sourceHash = mode==='media' && original.current ? await hashFile(file) : ''
+      const sourceHash = !inspect && mode==='media' && original.current ? await hashFile(file) : ''
       if (id !== job.current) return
       const active=createLabWorker()
       worker.current=active
@@ -130,6 +131,7 @@ export function Lab() {
       active.onerror = () => fail('The local worker could not finish. Check available memory, disk space and browser codec support.')
       active.onmessage = async ({data}:MessageEvent<Update>) => {
         if (job.current !== id) return
+        if(data.type==='inspected'){active.terminate();worker.current=null;setInspection(data);setRunning(false);setPhase('Media tracks inspected');return}
         if (data.type === 'progress') {setPhase(data.phase); setDone(data.done); return}
         if (data.type === 'error') {fail(data.message); return}
         if (data.type === 'page-jpeg') {
@@ -161,8 +163,8 @@ export function Lab() {
           offerReplacement(data.packed,sourceHash,file)
         }
       }
-      setPhase(mode === 'archive' ? 'Compressing' : 'Encoding media')
-      active.postMessage({file,mode,directory:temp?.dir})
+      setPhase(inspect?'Reading tracks':mode === 'archive' ? 'Compressing' : 'Encoding media')
+      active.postMessage({file,mode:inspect?'inspect':mode,directory:temp?.dir})
     } catch (e) {
       if (id === job.current) {reset(); setError(e instanceof Error ? e.message : 'Could not start the job.')}
     }
@@ -190,13 +192,15 @@ export function Lab() {
       {file && <fieldset className="modes" disabled={running || writing || replaced}><legend>Output</legend>
         {mediaName(file) && <label><input type="radio" name="mode" checked={mode==='media'} onChange={()=>{reset();setMode('media')}}/> Same file format</label>}
         <label><input type="radio" name="mode" checked={mode==='archive'} onChange={()=>{reset();setMode('archive')}}/> Exact archive (.gz)</label>
-        <p>{mode==='media' ? 'Re-encoding keeps the extension and can change quality and metadata.' : 'Gzip preserves the file bytes. Already compressed files can grow.'} {original.current ? 'If the result is smaller, review it before replacing your original.' : 'Save the result as a separate download.'}</p></fieldset>}
+        <p>{mode==='media' && /\.png$/i.test(file.name) ? 'Pixel-lossless PNG recompression preserves scanlines and metadata chunks.' : mode==='media' ? 'Re-encoding keeps the extension and can change quality and metadata.' : 'Gzip preserves the file bytes. Already compressed files can grow.'} {original.current ? 'If the result is smaller, review it before replacing your original.' : 'Save the result as a separate download.'}</p></fieldset>}
       <div className="actions">{running ? <button className="primary" onClick={()=>reset('Cancelled')}>Cancel</button> :
-        <button className="primary" disabled={!file || writing || replaced} onClick={run}>{mode==='media'?'Create same-format copy':'Compress & verify'}</button>}
+        <button className="primary" disabled={!file || writing || replaced} onClick={()=>run()}>{mode==='media'?'Create same-format copy':'Compress & verify'}</button>}
+        {file && !running && /\.(mp4|mov|webm|mkv|wav|flac|mp3|aac|m4a)$/i.test(file.name) && <button disabled={writing} onClick={()=>run(true)}>Inspect media tracks</button>}
         <button className="text-button" disabled={writing} onClick={sample}>Use a sample</button></div></div>
     <div className="lab-pane result"><h3>Result</h3><p role="status" className={result?'success':''}>{phase || (file?'Ready':'Awaiting a file')}</p>
       {running && <div><progress aria-label={phase} max={file?.size || 1} value={done || undefined}/>{done>0 && <p className="mono">{phase==='Encoding video' ? integer(done/(file?.size||1)*100)+'%' : bytes(done)}</p>}</div>}
       {error && <p role="alert" className="error">{error}</p>}
+      {inspection && <div><strong>{inspection.format}</strong><ul>{inspection.tracks.map((t,i)=><li key={i}>{t}</li>)}</ul><p>Choose Exact archive to preserve all tracks and original file bytes.</p></div>}
       {result && file && <><dl className="readout">
         <div><dt>Original</dt><dd>{integer(file.size)} B</dd></div><div><dt>{mode==='archive'?'Gzip output':'Same-format output'}</dt><dd>{integer(result.size)} B</dd></div>
         <div><dt>{difference<0?'Output grew by':'Output reduced by'}</dt><dd>{integer(Math.abs(difference))} B</dd></div>
@@ -211,7 +215,7 @@ export function Lab() {
       {review && file && result && <dialog className="replacement" aria-label="Replace original file" ref={el=>{if(el && !el.open)el.showModal()}}
         onCancel={e=>{e.preventDefault();if(!writing)setReview(false)}}>
         <h3>Replace the original file?</h3><p><strong>{file.name}</strong> · {bytes(file.size)} → {bytes(result.size)}. Save {bytes(difference)}.</p>
-        <p>{mode==='media' ? 'The smaller version will use the same name. Re-encoding can change quality and metadata. This overwrites the original.'
+        <p>{mode==='media' && /\.png$/i.test(file.name) ? 'This overwrites the original with a smaller PNG after verifying identical scanlines.' : mode==='media' ? 'The smaller version will use the same name. Re-encoding can change quality and metadata. This overwrites the original.'
           : 'Choose the folder containing this file. OmniPack will save '+file.name+'.gz there, verify recovery of the original file bytes, then remove '+file.name+'. The archive contains the primary file contents. Additional streams, permissions and timestamps require a separate backup.'}</p>
         <div className="actions"><button className="secondary" autoFocus disabled={writing} onClick={()=>setReview(false)}>Keep original</button>
           <button className="primary" disabled={writing} onClick={replace}>{writing?'Verifying and saving…':'Replace original'}</button></div>

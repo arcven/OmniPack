@@ -181,6 +181,39 @@ pub fn drives() -> io::Result<Vec<Drive>> {
         .collect())
 }
 
+fn disk_counters() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::Performance::*;
+    unsafe {
+        let mut query = null_mut();
+        if PdhOpenQueryW(std::ptr::null(), 0, &mut query) != 0 {
+            return None;
+        }
+        let read = wide(OsStr::new(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"));
+        let write = wide(OsStr::new(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"));
+        let mut counters = [null_mut(); 2];
+        let result = (|| {
+            for (counter, name) in counters.iter_mut().zip([read, write]) {
+                if PdhAddEnglishCounterW(query, name.as_ptr(), 0, counter) != 0 {
+                    return None;
+                }
+            }
+            if PdhCollectQueryData(query) != 0 {
+                return None;
+            }
+            let mut totals = [0; 2];
+            for (out, counter) in totals.iter_mut().zip(counters) {
+                let mut raw: PDH_RAW_COUNTER = std::mem::zeroed();
+                if PdhGetRawCounterValue(counter, null_mut(), &mut raw) != 0 || raw.CStatus > 1 {
+                    return None;
+                }
+                *out = u64::try_from(raw.FirstValue).ok()?;
+            }
+            Some((totals[0], totals[1]))
+        })();
+        PdhCloseQuery(query);
+        result
+    }
+}
 pub fn telemetry() -> io::Result<Telemetry> {
     let (mut idle, mut kernel, mut user) = (
         FILETIME::default(),
@@ -193,7 +226,13 @@ pub fn telemetry() -> io::Result<Telemetry> {
         ..Default::default()
     };
     checked(unsafe { GlobalMemoryStatusEx(&mut memory) })?;
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let epoch = EPOCH.get_or_init(std::time::Instant::now);
+    let disk = disk_counters();
     Ok(Telemetry {
+        sample_ms: epoch.elapsed().as_secs_f64() * 1000.,
+        disk_read_bytes: disk.map(|v| v.0),
+        disk_write_bytes: disk.map(|v| v.1),
         idle_100ns: ticks(idle),
         kernel_100ns: ticks(kernel),
         user_100ns: ticks(user),
@@ -302,6 +341,11 @@ fn open_checked(root: &Path, path: &Path, mode: Mode) -> io::Result<File> {
                 .access_mode(FILE_READ_ATTRIBUTES)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
         }
+        Mode::Recycle => {
+            options
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+        }
         Mode::Read => {
             options.read(true).share_mode(FILE_SHARE_READ);
         }
@@ -326,6 +370,7 @@ fn open_checked(root: &Path, path: &Path, mode: Mode) -> io::Result<File> {
 }
 
 enum Mode {
+    Recycle,
     Attributes,
     Read,
     #[cfg(feature = "experimental-ntfs")]
@@ -404,4 +449,95 @@ pub fn set_compression(
 #[cfg(feature = "experimental-ntfs")]
 mod native;
 #[cfg(feature = "experimental-ntfs")]
-pub use native::{review_native, set_compression};
+pub use native::{
+    compress_wof_copy, review_native, review_native_sha, set_compression, set_compression_verified,
+};
+
+pub fn cleanup_handle(path: &Path) -> io::Result<File> {
+    let p = local_path(path)?;
+    let profile =
+        std::env::var_os("USERPROFILE").ok_or_else(|| denied("User profile unavailable"))?;
+    let base = local_path(Path::new(&profile))?;
+    if !["Documents", "Downloads", "Desktop"]
+        .iter()
+        .any(|n| p.starts_with(base.join(n)))
+        || !p.extension().is_some_and(|v| v.eq_ignore_ascii_case("tmp"))
+    {
+        return Err(denied(
+            "Only reviewed .tmp files in Documents, Downloads or Desktop can be recycled",
+        ));
+    }
+    let root = wide(
+        p.ancestors()
+            .last()
+            .ok_or_else(|| denied("No volume"))?
+            .as_os_str(),
+    );
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != 3
+    /* DRIVE_FIXED */
+    {
+        return Err(denied("Only a fixed local volume is supported"));
+    }
+    let file = open_checked(&p, &p, Mode::Recycle)?;
+    let facts = file_facts(&file)?;
+    if facts.links != 1
+        || facts.attributes
+            & (FILE_ATTRIBUTE_READONLY
+                | FILE_ATTRIBUTE_HIDDEN
+                | FILE_ATTRIBUTE_ENCRYPTED
+                | FILE_ATTRIBUTE_SPARSE_FILE)
+            != 0
+        || !file
+            .metadata()?
+            .modified()?
+            .elapsed()
+            .is_ok_and(|v| v.as_secs() >= 30 * 86400)
+    {
+        return Err(denied("Temporary file is no longer eligible"));
+    }
+    Ok(file)
+}
+pub fn recycle_guarded(file: &File, path: &Path) -> io::Result<()> {
+    extern "C" {
+        fn omni_recycle(path: *const u16, file: HANDLE) -> i32;
+    }
+    let name = wide(path.as_os_str());
+    // COM apartment and shell operation run together on a fresh worker.
+    let duplicate = file.try_clone()?;
+    let code = std::thread::spawn(move || unsafe {
+        omni_recycle(name.as_ptr(), duplicate.as_raw_handle())
+    })
+    .join()
+    .map_err(|_| io::Error::other("Recycle worker interrupted"))?;
+    // The Shell may report COPYENGINE_S_DONT_PROCESS_CHILDREN for a successfully
+    // recycled file. Verify the pinned file's new location, even on S_OK.
+    if code < 0 {
+        return Err(io::Error::other(format!(
+            "Recycle Bin operation unavailable or skipped (HRESULT {code:#010x})"
+        )));
+    }
+    let mut new_path = vec![0; 32768];
+    let used = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            new_path.as_mut_ptr(),
+            new_path.len() as u32,
+            0,
+        )
+    };
+    if used == 0 || used as usize >= new_path.len() {
+        return Err(io::Error::other("Review the verified backup and Recycle Bin. Windows could not confirm the resulting location"));
+    }
+    let moved = PathBuf::from(OsString::from_wide(&new_path[..used as usize]));
+    if !moved
+        .components()
+        .nth(2)
+        .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
+        || path.try_exists()?
+    {
+        return Err(io::Error::other(
+            "Review the verified backup and Recycle Bin. Windows could not confirm recycling",
+        ));
+    }
+    Ok(())
+}

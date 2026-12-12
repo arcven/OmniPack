@@ -37,11 +37,10 @@ fn scanner_path(engine: &str) -> Result<PathBuf> {
         _ => bail!("Unknown scanner"),
     })
 }
-pub fn defender_details() -> Result<Value> {
+fn defender_query(query: &str) -> Result<Value> {
     let system = windows_directory()?;
     let powershell = system.join(r"System32\WindowsPowerShell\v1.0");
     // Constant read-only command. Only system modules are on the module search path.
-    let query="$ErrorActionPreference='Stop'; Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureAge,DefenderSignaturesOutOfDate | ConvertTo-Json -Compress";
     let mut command = Command::new(powershell.join("powershell.exe"));
     command
         .env("PSModulePath", powershell.join("Modules"))
@@ -63,6 +62,66 @@ pub fn defender_details() -> Result<Value> {
         "Defender status unavailable under the current Windows policy"
     );
     Ok(serde_json::from_slice(&output.stdout)?)
+}
+pub fn defender_details() -> Result<Value> {
+    defender_query("$ErrorActionPreference='Stop'; Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureAge,DefenderSignaturesOutOfDate | ConvertTo-Json -Compress")
+}
+pub fn detection_history() -> Result<Value> {
+    let entries=defender_query("$ErrorActionPreference='Stop'; $x=@(Get-MpThreatDetection | Sort-Object InitialDetectionTime -Descending | Select-Object -First 100 DetectionID,ThreatID,ThreatStatusID,ActionSuccess,@{n='Time';e={$_.InitialDetectionTime.ToString('o')}}); ConvertTo-Json -InputObject $x -Compress")?;
+    Ok(json!({"records":entries,"review":"windowsdefender://threat/"}))
+}
+pub fn security_review() -> Result<()> {
+    Command::new(windows_directory()?.join("explorer.exe"))
+        .arg("windowsdefender://threat/")
+        .spawn()?;
+    Ok(())
+}
+pub fn clam_diagnostics() -> Result<Value> {
+    let scanner = scanner_path("clamav")?;
+    if !scanner.is_file() {
+        return Ok(
+            json!({"available":false,"status":"ClamAV is unavailable at its supported installation path"}),
+        );
+    }
+    let output = Command::new(scanner)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()?;
+    Ok(
+        json!({"available":true,"version_and_signatures":String::from_utf8_lossy(&output.stdout).trim(),"exit_code":output.status.code()}),
+    )
+}
+pub fn system_scan(mode: &str, approved: bool, progress: crate::Progress<'_>) -> Result<Value> {
+    ensure!(
+        approved,
+        "Confirm the scanner's existing remediation policy before starting"
+    );
+    let kind = match mode {
+        "quick" => "1",
+        "full" => "2",
+        _ => bail!("Unsupported Defender scan type"),
+    };
+    let mut cmd = Command::new(scanner_path("defender")?);
+    cmd.args(["-Scan", "-ScanType", kind]);
+    let start = Instant::now();
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        progress(
+            "Defender running · elapsed seconds",
+            start.elapsed().as_secs(),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    };
+    Ok(
+        json!({"engine":"defender","mode":mode,"exit_code":status.code(),"status":scan_outcome("defender",status.code()),"elapsed_seconds":start.elapsed().as_secs_f64()}),
+    )
 }
 pub fn status() -> Value {
     json!(["defender","clamav"].map(|engine|json!({"engine":engine,"executable_present":scanner_path(engine).is_ok_and(|p|p.is_file()),"definition_status":"Unknown"})))

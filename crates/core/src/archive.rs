@@ -13,7 +13,6 @@ use tempfile::NamedTempFile;
 
 const MAGIC: &[u8; 8] = b"OMNIPK01";
 pub const HEADER: u64 = 96;
-const BLOCK: usize = 128 * 1024;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +34,8 @@ pub struct Proof {
     pub restored_sha256: String,
     pub payload_sha256: String,
     pub compression_ms: Option<f64>,
+    pub source_hash_ms: Option<f64>,
+    pub sync_and_commit_ms: Option<f64>,
     pub verification_ms: f64,
     pub verified_unix_seconds: u64,
     pub preserved: &'static str,
@@ -49,7 +50,7 @@ pub(crate) fn transfer(
     stage: &str,
     progress: Progress<'_>,
 ) -> Result<(u64, [u8; 32])> {
-    let mut buf = vec![0; BLOCK];
+    let mut buf = vec![0; crate::control::block()];
     let mut sha = Sha256::new();
     let mut bytes = 0u64;
     loop {
@@ -62,6 +63,7 @@ pub(crate) fn transfer(
         ensure!(bytes <= limit, "Size exceeds verified bounds");
         writer.write_all(&buf[..n])?;
         sha.update(&buf[..n]);
+        crate::control::account(n as u64);
         progress(stage, bytes);
     }
     Ok((bytes, sha.finalize().into()))
@@ -157,6 +159,7 @@ pub fn pack(
     // Output size depends on the codec. Highly compressible inputs can be much
     // larger than the available scratch space. Failed writes discard the temp file.
     space(&dir.path, HEADER)?;
+    let hash_start = Instant::now();
     let (n, hash) = transfer(
         &mut src,
         &mut io::sink(),
@@ -169,6 +172,7 @@ pub fn pack(
         n == size && expected.is_none_or(|h| h == hex::encode(hash)),
         "Source changed since approval"
     );
+    let initial_hash_ms = hash_start.elapsed().as_secs_f64() * 1000.;
     src.rewind()?;
     let mut tmp = NamedTempFile::new_in(&dir.path)?;
     tmp.write_all(&[0; HEADER as usize])?;
@@ -194,7 +198,9 @@ pub fn pack(
     f.write_all(&stored.to_le_bytes())?;
     f.write_all(&hash)?;
     f.write_all(&payload)?;
+    let flush = Instant::now();
     f.sync_all()?;
+    let flush_ms = flush.elapsed().as_secs_f64() * 1000.;
     f.rewind()?;
     let mut proof = unpack_stream(f, &mut io::sink(), None, stop, progress)?;
     ensure!(
@@ -202,6 +208,7 @@ pub fn pack(
         "Verification mismatch"
     );
     src.rewind()?;
+    let rehash = Instant::now();
     let check = transfer(
         &mut src,
         &mut io::sink(),
@@ -212,8 +219,11 @@ pub fn pack(
     )?;
     ensure!(check == (n, hash), "Source changed before commit");
     checkpoint(stop)?;
+    proof.source_hash_ms = Some(initial_hash_ms + rehash.elapsed().as_secs_f64() * 1000.);
+    let commit = Instant::now();
     tmp.persist_noclobber(&dest)
         .context("Cannot commit verified archive")?;
+    proof.sync_and_commit_ms = Some(flush_ms + commit.elapsed().as_secs_f64() * 1000.);
     proof.compression_ms = Some(ms);
     Ok(proof)
 }
@@ -267,6 +277,8 @@ fn unpack_stream(
         restored_sha256: hex::encode(restored),
         payload_sha256: hex::encode(payload),
         compression_ms: None,
+        source_hash_ms: None,
+        sync_and_commit_ms: None,
         verification_ms: start.elapsed().as_secs_f64() * 1000.,
         verified_unix_seconds: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
         preserved: "Default data stream only",

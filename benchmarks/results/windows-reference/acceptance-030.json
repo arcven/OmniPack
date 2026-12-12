@@ -1,0 +1,60 @@
+{
+  "batch_timing": [
+    {
+      "name": "tiny",
+      "profile": "maximum",
+      "bytes": 11008,
+      "files": 2,
+      "sample_s": 0.0036122999999999997,
+      "estimate_s": 0.0036122999999999997,
+      "engine_s": 0.1006962,
+      "process_wall_s": 0.16688340000109747,
+      "error_s": 0.16327110000109746
+    },
+    {
+      "name": "mixed",
+      "profile": "balanced",
+      "bytes": 1565536,
+      "files": 3,
+      "sample_s": 0.0321294267578125,
+      "estimate_s": 0.09352990984916687,
+      "engine_s": 0.2295265,
+      "process_wall_s": 0.2885494999936782,
+      "error_s": 0.1950195901445113
+    },
+    {
+      "name": "longer",
+      "profile": "quiet",
+      "bytes": 16777216,
+      "files": 3,
+      "sample_s": 0.23085256666666668,
+      "estimate_s": 8.01850152015686,
+      "engine_s": 8.6841947,
+      "process_wall_s": 8.747963400033768,
+      "error_s": 0.7294618798769079
+    }
+  ],
+  "models": "Two valid headers, two truncations, two byte-identical standalone recoveries",
+  "wof": {
+    "allocated_before": 3211264,
+    "allocated_after": 12288,
+    "logical_bytes": 2040000,
+    "actual_reclaimed_bytes": 0
+  },
+  "exact_jpeg": {
+    "original_bytes": 5496,
+    "packed_bytes": 811,
+    "sha256": "c65ae7a42168d0c1be3aef416600e4234f018876f9ab8914f5fb3dfcd0198984"
+  },
+  "flac": {
+    "original_bytes": 81964,
+    "packed_bytes": 19382,
+    "sha256": "a65babacef8a7cd1a861a948bff0cd47ef322e9d4b5724cf031dd8b4ed7d449b"
+  },
+  "telemetry": {
+    "cpu_percent": 70.44057377049181,
+    "disk_read_bytes_per_second": 14757663.125827562,
+    "disk_write_bytes_per_second": 0.0
+  },
+  "cleanup": "Recycled one stale file, verified archive recovery, restored the same Recycle Bin entry"
+}
